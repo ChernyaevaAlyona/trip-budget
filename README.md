@@ -27,4 +27,4 @@
 
 ## Деплой
 
-GitHub Pages публикует сайт из ветки `gh-pages`. Разработка идёт в `main`, после изменений `gh-pages` обновляется до `main`.
+GitHub Pages публикует сайт из ветки `gh-pages`. Разработка идёт в `main`: каждый пуш запускает GitHub Actions (`.github/workflows/deploy.yml`), который прогоняет юнит-тесты и, если они прошли, публикует `main` в `gh-pages`.
