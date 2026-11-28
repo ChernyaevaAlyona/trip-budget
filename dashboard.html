@@ -2,20 +2,26 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
   <title>Метрики — Бюджет поездки</title>
   <link rel="stylesheet" href="css/style.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
 </head>
 <body>
   <header class="topbar">
-    <a href="./" class="logo">🧳 Бюджет поездки</a>
-    <span class="toplink">Метрики</span>
+    <div class="topbar-in">
+      <a href="./" class="logo"><span class="logo-mark" aria-hidden="true">✈︎</span>Бюджет поездки</a>
+      <nav class="toplinks"><a href="./">Поездки</a><a href="dashboard.html" aria-current="page">Метрики</a></nav>
+    </div>
   </header>
   <main class="wrap">
-    <h1>Панель метрик</h1>
-    <p class="muted">Данные берутся из базы Supabase (таблицы <code>events</code>, <code>trips</code>, <code>expenses</code>, <code>budget_plan</code>) через функцию <code>get_metrics</code>. Каждая метрика считается двумя способами, по журналу событий и по исходным таблицам, и проверяется, совпадают ли результаты.</p>
-    <div class="row-between">
+    <header class="page-head">
+      <p class="eyebrow">Аналитика MVP</p>
+      <h1>Панель метрик</h1>
+      <p>Данные из Supabase: таблицы <code>events</code>, <code>trips</code>, <code>expenses</code> и <code>budget_plan</code>, функция <code>get_metrics</code>. Каждая метрика считается и по журналу событий, и по исходным таблицам, а панель показывает, совпадают ли результаты.</p>
+    </header>
+    <div class="toolbar">
       <div class="seg" role="group" aria-label="Какие записи показывать">
         <button type="button" data-demo="false" aria-pressed="true">Фактические</button>
         <button type="button" data-demo="true" aria-pressed="false">Учебные</button>
@@ -23,7 +29,7 @@
       </div>
       <button class="btn btn-ghost btn-sm" id="refresh" type="button">Обновить</button>
     </div>
-    <p id="status" class="muted"></p>
+    <p id="status" class="muted" aria-live="polite"></p>
     <div id="metrics" class="metric-grid"></div>
 
     <section class="card">
@@ -32,14 +38,14 @@
     </section>
 
     <section class="card">
-      <h2>Исходные события <span class="muted">(последние 50)</span></h2>
+      <h2>Исходные события <span class="muted">· последние 50</span></h2>
       <div class="table-wrap"><table>
         <thead><tr><th>#</th><th>Когда</th><th>Событие</th><th>Поездка</th><th>Свойства</th></tr></thead>
         <tbody id="events"></tbody>
       </table></div>
     </section>
   </main>
-  <footer class="foot wrap">Учебный MVP · Группа 14</footer>
+  <footer class="foot"><div class="wrap">Учебный MVP · Группа 14</div></footer>
   <script type="module" src="js/dashboard.js"></script>
 </body>
 </html>

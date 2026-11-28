@@ -9,7 +9,8 @@ const MESSAGES = {
   TRIP_NOT_FOUND: 'Поездка не найдена. Проверьте ссылку — возможно, она скопирована не полностью.',
   FORBIDDEN: 'У вас ссылка только для просмотра. Добавлять и менять данные может тот, у кого ссылка на редактирование.',
   NOT_FOUND: 'Эта запись уже удалена. Список обновлён.',
-  SERVER: 'Сервер не смог сохранить данные. Попробуйте ещё раз через минуту.',
+  SERVER: 'Сервер не смог выполнить запрос. Попробуйте ещё раз через минуту.',
+  NO_SCHEMA: 'База данных ещё не настроена: выполните supabase/schema.sql в Supabase.',
 };
 
 export class ApiError extends Error {
@@ -44,6 +45,7 @@ export async function rpc(fn, args = {}, { mutation = false } = {}) {
     const msg = data?.message || '';
     if (msg.startsWith('INVALID:')) throw new ApiError('INVALID', msg.slice(8));
     if (MESSAGES[msg]) throw new ApiError(msg, MESSAGES[msg]);
+    if (data?.code === 'PGRST202') throw new ApiError('NO_SCHEMA', MESSAGES.NO_SCHEMA);
     if (/invalid input syntax for type uuid/.test(msg)) throw new ApiError('TRIP_NOT_FOUND', MESSAGES.TRIP_NOT_FOUND);
     console.error('RPC error', fn, res.status, data);
     throw new ApiError('SERVER', MESSAGES.SERVER);
