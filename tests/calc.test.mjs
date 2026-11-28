@@ -1,0 +1,76 @@
+// Запуск: node --test tests/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computeBalances, settle, planVsFact, validateExpense, validateTrip, toBase, parseNum } from '../js/calc.js';
+
+const P = [{ id: 'd', name: 'Денис' }, { id: 'a', name: 'Артём' }, { id: 'l', name: 'Алёна' }, { id: 't', name: 'Татьяна' }];
+const ALL = P.map((p) => p.id);
+
+test('один платит за всех — остальные должны ему по четверти', () => {
+  const bal = computeBalances(P, [{ amount_base: 400, paid_by: 'd', split_among: ALL }]);
+  assert.equal(bal.get('d'), 30000);
+  assert.equal(bal.get('a'), -10000);
+  const tr = settle(bal);
+  assert.equal(tr.length, 3);
+  assert.ok(tr.every((t) => t.to === 'd' && t.cents === 10000));
+});
+
+test('балансы всегда в сумме дают ноль, даже с неделимыми центами', () => {
+  const bal = computeBalances(P, [
+    { amount_base: 10, paid_by: 'a', split_among: ['d', 'a', 'l'] },
+    { amount_base: 428.57, paid_by: 'd', split_among: ALL },
+    { amount_base: 0.01, paid_by: 't', split_among: ALL },
+  ]);
+  assert.equal([...bal.values()].reduce((s, x) => s + x, 0), 0);
+});
+
+test('расчёт закрывает все долги', () => {
+  const exp = [
+    { amount_base: 428.57, paid_by: 'd', split_among: ALL },
+    { amount_base: 42.86, paid_by: 'a', split_among: ALL },
+    { amount_base: 137.93, paid_by: 't', split_among: ['d', 'l', 't'] },
+  ];
+  const bal = computeBalances(P, exp);
+  const after = new Map(bal);
+  for (const t of settle(bal)) { after.set(t.from, after.get(t.from) + t.cents); after.set(t.to, after.get(t.to) - t.cents); }
+  assert.ok([...after.values()].every((v) => v === 0));
+  assert.ok(settle(bal).length <= P.length - 1);
+});
+
+test('конвертация в USD', () => {
+  assert.equal(toBase(18000, 42), 428.57);
+  assert.equal(toBase(150000, 12000), 12.5);
+  assert.equal(toBase(120, 0.87), 137.93);
+});
+
+test('parseNum понимает запятую и пробелы, отвергает мусор', () => {
+  assert.equal(parseNum('1 234,5'), 1234.5);
+  assert.ok(Number.isNaN(parseNum('-5')));
+  assert.ok(Number.isNaN(parseNum('abc')));
+  assert.ok(Number.isNaN(parseNum('')));
+});
+
+test('план против факта и превышение', () => {
+  const r = planVsFact({ housing: 400, food: 100 }, [
+    { category: 'housing', amount_base: 428.57 }, { category: 'food', amount_base: 30 },
+  ]);
+  assert.equal(r.rows.find((x) => x.key === 'housing').over, true);
+  assert.equal(r.rows.find((x) => x.key === 'food').left, 70);
+  assert.equal(r.planned, 500);
+  assert.equal(r.fact, 458.57);
+});
+
+test('валидация расхода: пустые и неверные поля', () => {
+  const { errors } = validateExpense({ title: ' ', category: 'x', amount: '-1', currency: 'TRY', rate: '0', paid_by: 'zz', split: [] }, P);
+  assert.deepEqual(Object.keys(errors).sort(), ['amount', 'category', 'paid_by', 'rate', 'split', 'title']);
+  const ok = validateExpense({ title: 'Отель', category: 'housing', amount: '18000', currency: 'TRY', rate: '42', paid_by: 'd', split: ALL }, P);
+  assert.deepEqual(ok.errors, {});
+});
+
+test('валидация поездки', () => {
+  assert.ok(validateTrip({ name: '', participants: 'A' }).errors.name);
+  assert.equal(validateTrip({ name: 'X', participants: 'A, A' }).errors.participants, 'Имена участников повторяются');
+  assert.equal(validateTrip({ name: 'X', participants: 'A' }).errors.participants, 'Нужно минимум 2 участника');
+  assert.ok(validateTrip({ name: 'X', participants: 'A\nB', plan: { food: '-1' } }).errors.plan_food);
+  assert.deepEqual(validateTrip({ name: 'X', participants: 'A\nB', plan: { food: '100' } }).errors, {});
+});
