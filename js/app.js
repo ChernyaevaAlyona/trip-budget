@@ -11,6 +11,19 @@ const state = { token: null, data: null, showSettlement: false, reqId: null };
 
 const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  const w = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
+  return `${n} ${w}`;
+}
+const CAT_ICONS = { housing: '🏨', food: '🍽️', transport: '🚕', fun: '🎟️', other: '🛍️' };
+const AV_COLORS = ['#0a84ff', '#ff9f0a', '#30d158', '#bf5af2', '#ff375f', '#64d2ff', '#5e5ce6', '#ffd60a'];
+function avatar(id, name) {
+  const ids = state.data.participants.map((p) => p.id);
+  const color = AV_COLORS[Math.max(0, ids.indexOf(id)) % AV_COLORS.length];
+  return `<span class="avatar" style="background:${color}" aria-hidden="true">${h((name[id] || '?').slice(0, 1).toUpperCase())}</span>`;
+}
+
 function toast(msg, kind = 'ok') {
   const box = document.getElementById('toasts');
   const el = document.createElement('div');
@@ -82,7 +95,8 @@ function remember(token, trip, role) {
   try { localStorage.setItem('tb_recent', JSON.stringify(list.slice(0, 8))); } catch { /* ignore */ }
 }
 
-const tripUrl = (token) => `${location.origin}${location.pathname}${location.search}#/t/${token}`;
+// без location.search: служебные параметры вроде ?simulateFail не должны попадать в ссылку для друзей
+const tripUrl = (token) => `${location.origin}${location.pathname}#/t/${token}`;
 
 // ---------- роутинг -------------------------------------------------------
 
@@ -101,13 +115,24 @@ function renderHome() {
   const rec = recent();
   app.innerHTML = `
     <section class="hero">
-      <h1>Общий бюджет поездки</h1>
-      <p>Планируйте бюджет по категориям, вносите расходы в любой валюте — UZS, TRY, EUR, RUB или USD — и получайте один итог в USD: кто кому сколько должен, даже если один платил за всех.</p>
-      <button class="btn btn-ghost" id="demo-btn" type="button">Открыть учебный пример «Стамбул: 4 друга, 4 валюты»</button>
+      <p class="eyebrow">Для поездок с друзьями</p>
+      <h1>Один бюджет.<br><span class="grad">Любая валюта.</span></h1>
+      <p class="lead">Задайте план по категориям, вносите траты в сумах, лирах, евро, рублях или долларах и получите один честный итог: кто кому сколько должен. Даже если за отель платил кто-то один.</p>
+      <div class="hero-cta">
+        <button class="btn btn-primary" id="go-new" type="button">Создать поездку</button>
+        <button class="btn btn-ghost" id="demo-btn" type="button">Посмотреть пример</button>
+      </div>
     </section>
 
-    <section class="card">
+    <section class="features" aria-label="Возможности">
+      <div class="feature"><div class="ico">💱</div><h3>Пять валют, один итог</h3><p>Каждая трата хранится в валюте оплаты и по курсу на момент покупки, а долги считаются в USD.</p></div>
+      <div class="feature"><div class="ico">🧾</div><h3>Один платит за всех</h3><p>Отметьте, на кого делить: на всех или только на тех, кто участвовал.</p></div>
+      <div class="feature"><div class="ico">🎯</div><h3>План и факт</h3><p>Видно, сколько осталось по жилью, еде и транспорту и где уже перерасход.</p></div>
+    </section>
+
+    <section class="card" id="new-trip">
       <h2>Новая поездка</h2>
+      <p class="card-sub">Ссылкой на поездку можно поделиться с друзьями: данные хранятся в облаке, не на телефоне.</p>
       <form id="trip-form" novalidate>
         <label>Название
           <input name="name" maxlength="80" placeholder="Например: Стамбул, январь" autocomplete="off">
@@ -129,13 +154,14 @@ function renderHome() {
         </fieldset>
         <label class="check"><input type="checkbox" name="is_demo"> Учебная (тестовая) запись — не попадёт в фактические метрики</label>
         <p class="form-error" role="alert" hidden></p>
-        <button class="btn btn-primary" type="submit">Создать поездку</button>
+        <button class="btn btn-primary btn-block-sm" type="submit">Создать поездку</button>
       </form>
     </section>
 
     ${rec.length ? `
     <section class="card">
-      <h2>Недавние поездки на этом устройстве</h2>
+      <h2>Недавние поездки</h2>
+      <p class="card-sub">Ссылки на этом устройстве. Сами данные лежат в базе.</p>
       <ul class="recent">
         ${rec.map((r) => `<li><a href="#/t/${h(r.token)}">${h(r.name)}</a>
           ${r.demo ? '<span class="badge badge-demo">учебная</span>' : ''}
@@ -172,6 +198,10 @@ function renderHome() {
   });
 
   document.getElementById('demo-btn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Создаём пример…', createDemo));
+  document.getElementById('go-new').addEventListener('click', () => {
+    document.getElementById('new-trip').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => form.querySelector('[name="name"]').focus({ preventScroll: true }), 400);
+  });
 }
 
 async function createDemo() {
@@ -213,7 +243,7 @@ async function openTrip(token, { silent = false } = {}) {
   const isNew = state.token !== token;
   state.token = token;
   if (isNew) { state.showSettlement = false; state.reqId = null; }
-  if (!silent) app.innerHTML = '<p class="loading">Загружаем поездку…</p>';
+  if (!silent) app.innerHTML = '<div class="loading"><div class="spinner"></div>Загружаем поездку…</div>';
   try {
     state.data = await rpc('get_trip', { p_token: token });
   } catch (err) {
@@ -245,7 +275,7 @@ function renderTrip() {
       <div class="badges">
         ${trip.is_demo ? '<span class="badge badge-demo">учебная запись</span>' : ''}
         <span class="badge ${canEdit ? 'badge-edit' : ''}">${canEdit ? 'можно редактировать' : 'только просмотр'}</span>
-        <span class="badge">${participants.length} участника · база ${BASE}</span>
+        <span class="badge">${plural(participants.length, 'участник', 'участника', 'участников')} · итог в ${BASE}</span>
       </div>
     </header>
 
@@ -254,7 +284,7 @@ function renderTrip() {
     <section class="stats">
       <div class="stat"><span>Потрачено</span><b>${fmt(pvf.fact)}</b></div>
       <div class="stat"><span>План</span><b>${pvf.planned ? fmt(pvf.planned) : '—'}</b></div>
-      <div class="stat ${pvf.planned && pvf.left < 0 ? 'stat-bad' : ''}"><span>${pvf.left < 0 ? 'Перерасход' : 'Осталось'}</span><b>${pvf.planned ? fmt(Math.abs(pvf.left)) : '—'}</b></div>
+      <div class="stat ${pvf.planned && pvf.left < 0 ? 'stat-bad' : pvf.planned ? 'stat-good' : ''}"><span>${pvf.left < 0 ? 'Перерасход' : 'Осталось'}</span><b>${pvf.planned ? fmt(Math.abs(pvf.left)) : '—'}</b></div>
       <div class="stat"><span>Валют в расходах</span><b>${currencies.size || '—'}</b></div>
     </section>
 
@@ -293,14 +323,15 @@ function renderTrip() {
         ${expenses.map((e) => {
           const all = e.split_among.length === participants.length;
           return `<li>
+            <div class="cat-ico" aria-hidden="true">${CAT_ICONS[e.category]}</div>
             <div class="exp-main">
               <b>${h(e.title)}</b>
-              <span class="muted">${CATEGORIES[e.category]} · платил(а) ${h(name[e.paid_by] || '?')} ·
-                ${all ? '<span class="tag">за всех</span>' : `делим на: ${e.split_among.map((id) => h(name[id] || '?')).join(', ')}`}</span>
+              <span class="sub">Платил(а) ${h(name[e.paid_by] || '?')} ·
+                ${all ? '<span class="tag">за всех</span>' : `делим на ${e.split_among.map((id) => h(name[id] || '?')).join(', ')}`}</span>
             </div>
             <div class="exp-sum">
               <b>${fmt(e.amount, e.currency)}</b>
-              ${e.currency !== BASE ? `<span class="muted">≈ ${fmt(e.amount_base)} · курс ${e.rate_to_base}</span>` : ''}
+              ${e.currency !== BASE ? `<span>≈ ${fmt(e.amount_base)} · курс ${Number(e.rate_to_base)}</span>` : ''}
             </div>
             ${canEdit ? `<button class="icon-btn" data-del="${e.id}" type="button" aria-label="Удалить расход ${h(e.title)}">✕</button>` : ''}
           </li>`;
@@ -366,7 +397,7 @@ function expenseFormHtml(participants) {
         </fieldset>
         <p class="preview muted" aria-live="polite"></p>
         <p class="form-error" role="alert" hidden></p>
-        <button class="btn btn-primary" type="submit">Добавить расход</button>
+        <button class="btn btn-primary btn-block-sm" type="submit">Добавить расход</button>
       </form>
     </section>`;
 }
@@ -376,13 +407,15 @@ function settlementHtml(participants, expenses, name) {
   const tr = settle(bal);
   const cur = [...new Set(expenses.map((e) => e.currency))];
   return `
-    <p class="muted">Учтено ${expenses.length} расходов в ${cur.length} валютах (${cur.join(', ')}), всё пересчитано в USD по курсу на момент оплаты.</p>
-    ${tr.length ? `<ol class="transfers">${tr.map((t) => `<li><b>${h(name[t.from])}</b> → <b>${h(name[t.to])}</b>: ${fmt(t.cents / 100)}</li>`).join('')}</ol>`
+    <p class="settle-note">Учтено расходов: ${expenses.length}, валют: ${cur.length} (${cur.join(', ')}). Всё пересчитано в USD по курсу на момент оплаты. Переводов нужно: ${tr.length}.</p>
+    ${tr.length ? `<ol class="transfers">${tr.map((t) => `<li><span class="who">${avatar(t.from, name)}${h(name[t.from])}</span>
+        <span class="arrow" aria-label="платит">→</span><span class="who">${avatar(t.to, name)}${h(name[t.to])}</span>
+        <span class="amt">${fmt(t.cents / 100)}</span></li>`).join('')}</ol>`
       : '<p>Все в расчёте — никто никому не должен.</p>'}
     <details><summary>Баланс каждого участника</summary>
       <ul class="balances">${participants.map((p) => {
         const c = bal.get(p.id);
-        return `<li>${h(p.name)}: <b class="${c < 0 ? 'neg' : c > 0 ? 'pos' : ''}">${c > 0 ? '+' : ''}${fmt(c / 100)}</b> <span class="muted">${c > 0 ? 'ему(ей) должны' : c < 0 ? 'должен(на)' : 'в расчёте'}</span></li>`;
+        return `<li><span class="who">${avatar(p.id, name)}${h(p.name)}</span><span><b class="${c < 0 ? 'neg' : c > 0 ? 'pos' : ''}">${c > 0 ? '+' : ''}${fmt(c / 100)}</b> <span class="muted">${c > 0 ? 'ему(ей) должны' : c < 0 ? 'должен(на)' : 'в расчёте'}</span></span></li>`;
       }).join('')}</ul>
     </details>`;
 }
@@ -413,7 +446,7 @@ function bindTrip() {
       const n = f.split.length;
       if (amount > 0 && rate > 0 && n) {
         const base = toBase(amount, rate);
-        preview.textContent = `${f.currency !== BASE ? `≈ ${fmt(base)} · ` : ''}по ${fmt(round2(base / n))} на ${n === participants.length ? 'каждого из ' + n : n + ' чел.'}`;
+        preview.innerHTML = `${f.currency !== BASE ? `≈ <b>${fmt(base)}</b> · ` : ''}по <b>${fmt(round2(base / n))}</b> ${n === participants.length ? `с каждого из ${n}` : `с ${n} чел.`}`;
       } else preview.textContent = '';
     };
     const onCurrency = () => {

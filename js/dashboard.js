@@ -1,7 +1,11 @@
 import { rpc } from './api.js';
 
 const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const pct = (a, b) => (b ? `${Math.round((a / b) * 1000) / 10}%` : '—');
+const pct = (a, b) => (b ? `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format((a / b) * 100)} %` : '—');
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  return `${n} ${m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many}`;
+}
 let demo = false;
 
 // Описание каждой метрики: что измеряет, как считается, откуда данные, как сверяется.
@@ -46,7 +50,7 @@ const METRICS = [
     what: 'Получают ли группы главный результат: кто кому сколько должен.',
     how: 'Поездки, где нажали «Рассчитать долги» / поездки хотя бы с одним расходом.',
     src: 'events: settlement_viewed (уникальные trip_id); таблица expenses.',
-    detail: (m) => `${m.trips_with_settlement} из ${m.trips_with_expense} поездок`,
+    detail: (m) => `${m.trips_with_settlement} из ${plural(m.trips_with_expense, 'поездки', 'поездок', 'поездок')} с расходами`,
   },
   {
     name: 'Поездки с перерасходом плана',
@@ -54,7 +58,7 @@ const METRICS = [
     what: 'Нужен ли контроль бюджета: как часто факт превышает план хотя бы в одной категории.',
     how: 'Поездки, где сумма расходов категории > плана / поездки с заданным планом.',
     src: 'Таблицы budget_plan и expenses.amount_base.',
-    detail: (m) => `${m.trips_over_plan} из ${m.trips_with_plan} поездок с планом`,
+    detail: (m) => `${m.trips_over_plan} из ${plural(m.trips_with_plan, 'поездки', 'поездок', 'поездок')} с планом`,
   },
   {
     name: 'Ошибки сохранения',
@@ -62,7 +66,7 @@ const METRICS = [
     what: 'Надёжность: как часто пользователь не смог сохранить расход.',
     how: 'expense_add_failed / (expense_added + expense_add_failed).',
     src: 'events (клиент отправляет событие ошибки, при обрыве связи досылает его позже).',
-    detail: (m) => `${m.save_failed} ошибок · ${m.validation_errors} ошибок ввода`,
+    detail: (m) => `Сбоев: ${m.save_failed} · отклонённого ввода: ${m.validation_errors}`,
   },
   {
     name: 'Заблокированные дубли и запреты',
@@ -70,7 +74,7 @@ const METRICS = [
     what: 'Работает ли защита: повторная отправка формы не создаёт дубль, а ссылка для просмотра не даёт ничего изменить.',
     how: 'Сумма событий duplicate_blocked и view_only_blocked.',
     src: 'events.',
-    detail: (m) => `${m.duplicates_blocked} повторов · ${m.view_only_blocked} попыток изменить по ссылке для просмотра`,
+    detail: (m) => `Повторов: ${m.duplicates_blocked} · попыток изменить по ссылке просмотра: ${m.view_only_blocked}`,
   },
 ];
 
@@ -99,7 +103,7 @@ function render(m, events) {
     return `<article class="metric">
       <h2>${d.name}</h2>
       <div class="value">${d.value(m)}</div>
-      ${d.detail ? `<div class="muted">${h(d.detail(m))}</div>` : ''}
+      ${d.detail ? `<div class="detail">${h(d.detail(m))}</div>` : ''}
       <dl><dt>Что измеряет</dt><dd>${d.what}</dd><dt>Как считается</dt><dd>${d.how}</dd><dt>Откуда данные</dt><dd>${d.src}</dd></dl>
       ${recon}
     </article>`;
