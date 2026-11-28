@@ -24,6 +24,18 @@ test('балансы всегда в сумме дают ноль, даже с �
   assert.equal([...bal.values()].reduce((s, x) => s + x, 0), 0);
 });
 
+test('округление не накапливается: каждый баланс отличается от точного не больше чем на 1 цент', () => {
+  const all = ALL;
+  const exp = [[428.57, 'd', all], [12.5, 'a', all], [42.86, 'a', all], [57.14, 'l', all],
+    [137.93, 't', ['d', 'l', 't']], [37.5, 'l', ['l', 't']], [40, 'd', all], [35.71, 't', all]]
+    .map(([amount_base, paid_by, split_among]) => ({ amount_base, paid_by, split_among }));
+  const exact = Object.fromEntries(P.map((p) => [p.id, 0]));
+  for (const e of exp) { exact[e.paid_by] += e.amount_base * 100; for (const x of e.split_among) exact[x] -= (e.amount_base * 100) / e.split_among.length; }
+  const bal = computeBalances(P, exp);
+  for (const p of P) assert.ok(Math.abs(bal.get(p.id) - exact[p.id]) <= 1, `${p.id}: ${bal.get(p.id)} vs ${exact[p.id]}`);
+  assert.equal([...bal.values()].reduce((s, x) => s + x, 0), 0);
+});
+
 test('расчёт закрывает все долги', () => {
   const exp = [
     { amount_base: 428.57, paid_by: 'd', split_among: ALL },

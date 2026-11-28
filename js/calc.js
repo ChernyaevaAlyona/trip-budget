@@ -35,16 +35,27 @@ export function parseNum(raw) {
 }
 
 /** Баланс каждого участника в центах: >0 — ему должны, <0 — он должен. */
+// Сначала считаем точные (дробные) центы, а до целых округляем только итог.
+// Так ошибка у каждого не больше 1 цента и не накапливается от расхода к расходу,
+// а сумма балансов всегда ровно 0.
 export function computeBalances(participants, expenses) {
-  const bal = new Map(participants.map((p) => [p.id, 0]));
+  const raw = new Map(participants.map((p) => [p.id, 0]));
   for (const e of expenses) {
-    const ids = (e.split_among || []).filter((id) => bal.has(id));
-    if (!ids.length || !bal.has(e.paid_by)) continue;
+    const ids = (e.split_among || []).filter((id) => raw.has(id));
+    if (!ids.length || !raw.has(e.paid_by)) continue;
     const total = toCents(e.amount_base);
-    bal.set(e.paid_by, bal.get(e.paid_by) + total);
-    const share = Math.floor(total / ids.length);
-    const rem = total - share * ids.length; // лишние центы — первым по порядку
-    ids.forEach((id, i) => bal.set(id, bal.get(id) - share - (i < rem ? 1 : 0)));
+    raw.set(e.paid_by, raw.get(e.paid_by) + total);
+    for (const id of ids) raw.set(id, raw.get(id) - total / ids.length);
+  }
+  const bal = new Map([...raw].map(([id, v]) => [id, Math.round(v)]));
+  let diff = [...bal.values()].reduce((s, v) => s + v, 0);
+  // остаток от округления снимаем с тех, у кого округление дало наибольшую ошибку
+  const err = (id) => bal.get(id) - raw.get(id); // >0 — округлили вверх
+  const ids = [...raw.keys()].sort((a, b) => (diff > 0 ? err(b) - err(a) : err(a) - err(b)));
+  for (let i = 0; diff !== 0 && i < ids.length; i++) {
+    const step = diff > 0 ? -1 : 1;
+    bal.set(ids[i], bal.get(ids[i]) + step);
+    diff += step;
   }
   return bal;
 }
@@ -122,7 +133,7 @@ export function validateTrip(f) {
     const v = String(f.plan?.[key] ?? '').trim();
     if (v === '') continue;
     const n = parseNum(v);
-    if (!(n >= 0)) errors[`plan_${key}`] = 'Неотрицательное число';
+    if (!(n >= 0)) errors[`plan_${key}`] = 'Введите число от 0';
     else plan[key] = round2(n);
   }
   return { errors, value: { name, participants: raw, plan } };
