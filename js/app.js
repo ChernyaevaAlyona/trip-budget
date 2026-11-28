@@ -1,0 +1,534 @@
+import { rpc, track, flushQueue, ApiError, newId, sessionId, SIMULATE_FAIL } from './api.js';
+import {
+  CATEGORIES, CURRENCIES, DEFAULT_RATES, BASE, fmt, parseNum, toBase, round2,
+  computeBalances, settle, planVsFact, validateExpense, validateTrip,
+} from './calc.js';
+
+const app = document.getElementById('app');
+const state = { token: null, data: null, showSettlement: false, reqId: null };
+
+// ---------- утилиты интерфейса -------------------------------------------
+
+const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function toast(msg, kind = 'ok') {
+  const box = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = `toast toast-${kind}`;
+  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.classList.add('hide'), 3800);
+  setTimeout(() => el.remove(), 4300);
+}
+
+function confirmDialog(text, okLabel = 'Подтвердить', danger = false) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cd-text">
+        <p id="cd-text">${h(text)}</p>
+        <div class="row-end">
+          <button type="button" class="btn btn-ghost" data-act="no">Отмена</button>
+          <button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-act="yes">${h(okLabel)}</button>
+        </div>
+      </div>`;
+    const close = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') close(false); };
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap) close(false);
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act) close(act === 'yes');
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(wrap);
+    wrap.querySelector('[data-act="yes"]').focus();
+  });
+}
+
+function setErrors(form, errors) {
+  form.querySelectorAll('.field-error').forEach((el) => { el.textContent = ''; });
+  form.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
+  for (const [k, msg] of Object.entries(errors)) {
+    const slot = form.querySelector(`[data-err="${k}"]`);
+    if (slot) slot.textContent = msg;
+    const input = form.querySelector(`[name="${k}"]`);
+    if (input) input.setAttribute('aria-invalid', 'true');
+  }
+  const first = form.querySelector('[aria-invalid="true"]');
+  if (first) first.focus();
+}
+
+function formError(form, msg) {
+  const box = form.querySelector('.form-error');
+  if (box) { box.textContent = msg || ''; box.hidden = !msg; }
+}
+
+async function withBusy(btn, label, fn) {
+  if (btn.disabled) return;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try { return await fn(); } finally { btn.disabled = false; btn.textContent = old; }
+}
+
+// ---------- недавние поездки (только ссылки, сами данные — в базе) ---------
+
+function recent() { try { return JSON.parse(localStorage.getItem('tb_recent') || '[]'); } catch { return []; } }
+function remember(token, trip, role) {
+  const list = recent().filter((r) => r.token !== token);
+  list.unshift({ token, name: trip.name, role, demo: trip.is_demo });
+  try { localStorage.setItem('tb_recent', JSON.stringify(list.slice(0, 8))); } catch { /* ignore */ }
+}
+
+const tripUrl = (token) => `${location.origin}${location.pathname}${location.search}#/t/${token}`;
+
+// ---------- роутинг -------------------------------------------------------
+
+function route() {
+  const m = location.hash.match(/^#\/t\/([^/?#]+)$/);
+  if (m) openTrip(decodeURIComponent(m[1]));
+  else renderHome();
+}
+window.addEventListener('hashchange', route);
+
+// ---------- главная --------------------------------------------------------
+
+function renderHome() {
+  state.token = null; state.data = null;
+  document.title = 'Бюджет поездки';
+  const rec = recent();
+  app.innerHTML = `
+    <section class="hero">
+      <h1>Общий бюджет поездки</h1>
+      <p>Планируйте бюджет по категориям, вносите расходы в любой валюте — UZS, TRY, EUR, RUB или USD — и получайте один итог в USD: кто кому сколько должен, даже если один платил за всех.</p>
+      <button class="btn btn-ghost" id="demo-btn" type="button">Открыть учебный пример «Стамбул: 4 друга, 4 валюты»</button>
+    </section>
+
+    <section class="card">
+      <h2>Новая поездка</h2>
+      <form id="trip-form" novalidate>
+        <label>Название
+          <input name="name" maxlength="80" placeholder="Например: Стамбул, январь" autocomplete="off">
+          <span class="field-error" data-err="name"></span>
+        </label>
+        <label>Участники — по одному в строке или через запятую
+          <textarea name="participants" rows="3" placeholder="Денис&#10;Артём&#10;Алёна"></textarea>
+          <span class="field-error" data-err="participants"></span>
+        </label>
+        <fieldset>
+          <legend>План бюджета на всю группу, USD <span class="muted">(можно заполнить позже)</span></legend>
+          <div class="grid-plan">
+            ${Object.entries(CATEGORIES).map(([k, l]) => `
+              <label>${l}
+                <input name="plan_${k}" inputmode="decimal" placeholder="0">
+                <span class="field-error" data-err="plan_${k}"></span>
+              </label>`).join('')}
+          </div>
+        </fieldset>
+        <label class="check"><input type="checkbox" name="is_demo"> Учебная (тестовая) запись — не попадёт в фактические метрики</label>
+        <p class="form-error" role="alert" hidden></p>
+        <button class="btn btn-primary" type="submit">Создать поездку</button>
+      </form>
+    </section>
+
+    ${rec.length ? `
+    <section class="card">
+      <h2>Недавние поездки на этом устройстве</h2>
+      <ul class="recent">
+        ${rec.map((r) => `<li><a href="#/t/${h(r.token)}">${h(r.name)}</a>
+          ${r.demo ? '<span class="badge badge-demo">учебная</span>' : ''}
+          ${r.role === 'view' ? '<span class="badge">просмотр</span>' : ''}</li>`).join('')}
+      </ul>
+    </section>` : ''}
+  `;
+
+  const form = document.getElementById('trip-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const plan = Object.fromEntries(Object.keys(CATEGORIES).map((k) => [k, fd.get(`plan_${k}`)]));
+    const { errors, value } = validateTrip({ name: fd.get('name'), participants: fd.get('participants'), plan });
+    setErrors(form, errors);
+    formError(form, '');
+    if (Object.keys(errors).length) {
+      track('validation_error', null, { form: 'trip', fields: Object.keys(errors) });
+      return;
+    }
+    const btn = form.querySelector('button[type="submit"]');
+    await withBusy(btn, 'Создаём…', async () => {
+      try {
+        const res = await rpc('create_trip', {
+          p_name: value.name, p_participants: value.participants, p_plan: value.plan,
+          p_is_demo: fd.get('is_demo') === 'on', p_session: sessionId(),
+        }, { mutation: true });
+        toast('Поездка создана. Сохраните ссылку — по ней поездку можно открыть с любого устройства.');
+        location.hash = `#/t/${res.edit_token}`;
+      } catch (err) {
+        formError(form, err.message);
+      }
+    });
+  });
+
+  document.getElementById('demo-btn').addEventListener('click', (e) => withBusy(e.currentTarget, 'Создаём пример…', createDemo));
+}
+
+async function createDemo() {
+  try {
+    const t = await rpc('create_trip', {
+      p_name: 'Стамбул: 4 друга, 3 дня (учебный пример)',
+      p_participants: ['Денис', 'Артём', 'Алёна', 'Татьяна'],
+      p_plan: { housing: 450, food: 250, transport: 120, fun: 200, other: 50 },
+      p_is_demo: true, p_session: sessionId(),
+    }, { mutation: true });
+    const trip = await rpc('get_trip', { p_token: t.edit_token });
+    const id = Object.fromEntries(trip.participants.map((p) => [p.name, p.id]));
+    const all = trip.participants.map((p) => p.id);
+    const items = [
+      ['Отель в Султанахмете, 3 ночи', 'housing', 18000, 'TRY', 42, 'Денис', all],
+      ['Такси до аэропорта Ташкента', 'transport', 150000, 'UZS', 12000, 'Артём', all],
+      ['Трансфер из аэропорта IST', 'transport', 1800, 'TRY', 42, 'Артём', all],
+      ['Ужин в Кадыкёе', 'food', 2400, 'TRY', 42, 'Алёна', all],
+      ['Круиз по Босфору (Артём не поехал)', 'fun', 120, 'EUR', 0.87, 'Татьяна', [id['Денис'], id['Алёна'], id['Татьяна']]],
+      ['Сувениры, оплата российской картой', 'other', 3000, 'RUB', 80, 'Алёна', [id['Алёна'], id['Татьяна']]],
+      ['eSIM на всех', 'other', 40, 'USD', 1, 'Денис', all],
+    ];
+    for (const [title, cat, amount, cur, rate, payer, split] of items) {
+      await rpc('add_expense', {
+        p_token: t.edit_token, p_request_id: newId(), p_title: title, p_category: cat,
+        p_amount: amount, p_currency: cur, p_rate: rate, p_paid_by: id[payer], p_split: split, p_session: sessionId(),
+      }, { mutation: true });
+    }
+    toast('Учебная поездка создана');
+    location.hash = `#/t/${t.edit_token}`;
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+// ---------- поездка --------------------------------------------------------
+
+async function openTrip(token, { silent = false } = {}) {
+  const isNew = state.token !== token;
+  state.token = token;
+  if (isNew) { state.showSettlement = false; state.reqId = null; }
+  if (!silent) app.innerHTML = '<p class="loading">Загружаем поездку…</p>';
+  try {
+    state.data = await rpc('get_trip', { p_token: token });
+  } catch (err) {
+    app.innerHTML = `
+      <section class="card empty">
+        <h2>Не получилось открыть поездку</h2>
+        <p>${h(err.message)}</p>
+        <a class="btn btn-primary" href="#/">На главную</a>
+      </section>`;
+    return;
+  }
+  remember(token, state.data.trip, state.data.role);
+  if (isNew) track('trip_opened', token, { role: state.data.role });
+  renderTrip();
+}
+
+function renderTrip() {
+  const { trip, participants, plan, expenses, role } = state.data;
+  const canEdit = role === 'edit';
+  const name = Object.fromEntries(participants.map((p) => [p.id, p.name]));
+  const pvf = planVsFact(plan, expenses);
+  const currencies = new Set(expenses.map((e) => e.currency));
+  document.title = `${trip.name} — бюджет поездки`;
+
+  app.innerHTML = `
+    <nav class="crumbs"><a href="#/">← Все поездки</a></nav>
+    <header class="trip-head">
+      <h1>${h(trip.name)}</h1>
+      <div class="badges">
+        ${trip.is_demo ? '<span class="badge badge-demo">учебная запись</span>' : ''}
+        <span class="badge ${canEdit ? 'badge-edit' : ''}">${canEdit ? 'можно редактировать' : 'только просмотр'}</span>
+        <span class="badge">${participants.length} участника · база ${BASE}</span>
+      </div>
+    </header>
+
+    ${SIMULATE_FAIL ? '<p class="notice notice-warn">Включён режим проверки: все сохранения будут завершаться ошибкой (параметр ?simulateFail).</p>' : ''}
+
+    <section class="stats">
+      <div class="stat"><span>Потрачено</span><b>${fmt(pvf.fact)}</b></div>
+      <div class="stat"><span>План</span><b>${pvf.planned ? fmt(pvf.planned) : '—'}</b></div>
+      <div class="stat ${pvf.planned && pvf.left < 0 ? 'stat-bad' : ''}"><span>${pvf.left < 0 ? 'Перерасход' : 'Осталось'}</span><b>${pvf.planned ? fmt(Math.abs(pvf.left)) : '—'}</b></div>
+      <div class="stat"><span>Валют в расходах</span><b>${currencies.size || '—'}</b></div>
+    </section>
+
+    <section class="card">
+      <div class="row-between"><h2>План и факт по категориям</h2>
+        ${canEdit ? '<button class="btn btn-ghost btn-sm" id="edit-plan" type="button">Изменить план</button>' : ''}</div>
+      <div class="pvf">
+        ${pvf.rows.map((r) => {
+          const pct = r.planned ? Math.min(100, Math.round((r.fact / r.planned) * 100)) : (r.fact ? 100 : 0);
+          return `<div class="pvf-row ${r.over ? 'over' : ''}">
+            <div class="pvf-top"><span>${r.label}</span>
+              <span>${fmt(r.fact)} <span class="muted">из ${r.planned ? fmt(r.planned) : 'плана нет'}</span></span></div>
+            <div class="bar" role="img" aria-label="${r.label}: потрачено ${pct}% плана"><i style="width:${pct}%"></i></div>
+            ${r.over ? `<div class="pvf-note">Перерасход ${fmt(r.fact - r.planned)}</div>` : (r.planned ? `<div class="pvf-note muted">Осталось ${fmt(r.left)}</div>` : '')}
+          </div>`;
+        }).join('')}
+      </div>
+      <form id="plan-form" class="plan-edit" hidden novalidate>
+        <div class="grid-plan">
+          ${Object.entries(CATEGORIES).map(([k, l]) => `
+            <label>${l}, USD<input name="plan_${k}" inputmode="decimal" value="${plan[k] ?? ''}" placeholder="0">
+            <span class="field-error" data-err="plan_${k}"></span></label>`).join('')}
+        </div>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="row-end"><button type="button" class="btn btn-ghost" id="plan-cancel">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить план</button></div>
+      </form>
+    </section>
+
+    ${canEdit ? expenseFormHtml(participants) : `
+      <section class="card notice">По этой ссылке можно только смотреть. Расходы добавляет тот, у кого ссылка на редактирование.</section>`}
+
+    <section class="card">
+      <div class="row-between"><h2>Расходы <span class="muted">(${expenses.length})</span></h2></div>
+      ${expenses.length ? `<ul class="expenses">
+        ${expenses.map((e) => {
+          const all = e.split_among.length === participants.length;
+          return `<li>
+            <div class="exp-main">
+              <b>${h(e.title)}</b>
+              <span class="muted">${CATEGORIES[e.category]} · платил(а) ${h(name[e.paid_by] || '?')} ·
+                ${all ? '<span class="tag">за всех</span>' : `делим на: ${e.split_among.map((id) => h(name[id] || '?')).join(', ')}`}</span>
+            </div>
+            <div class="exp-sum">
+              <b>${fmt(e.amount, e.currency)}</b>
+              ${e.currency !== BASE ? `<span class="muted">≈ ${fmt(e.amount_base)} · курс ${e.rate_to_base}</span>` : ''}
+            </div>
+            ${canEdit ? `<button class="icon-btn" data-del="${e.id}" type="button" aria-label="Удалить расход ${h(e.title)}">✕</button>` : ''}
+          </li>`;
+        }).join('')}
+      </ul>` : '<p class="empty-note">Пока нет расходов. Добавьте первый — например, жильё, оплаченное кем-то за всех.</p>'}
+    </section>
+
+    <section class="card">
+      <div class="row-between"><h2>Кто кому сколько должен</h2>
+        <button class="btn btn-primary btn-sm" id="settle-btn" type="button" ${expenses.length ? '' : 'disabled'}>
+          ${state.showSettlement ? 'Пересчитать' : 'Рассчитать долги'}</button></div>
+      <div id="settlement">${state.showSettlement ? settlementHtml(participants, expenses, name) : '<p class="muted">Итог считается в USD по всем валютам сразу.</p>'}</div>
+    </section>
+
+    ${canEdit ? `
+    <section class="card">
+      <h2>Ссылки на поездку</h2>
+      <label>Редактирование — только для участников
+        <div class="copy-row"><input readonly value="${h(tripUrl(trip.edit_token))}"><button class="btn btn-ghost btn-sm" data-copy type="button">Копировать</button></div></label>
+      <label>Только просмотр — можно отправить кому угодно
+        <div class="copy-row"><input readonly value="${h(tripUrl(trip.view_token))}"><button class="btn btn-ghost btn-sm" data-copy type="button">Копировать</button></div></label>
+    </section>` : ''}
+  `;
+
+  bindTrip();
+}
+
+function expenseFormHtml(participants) {
+  return `
+    <section class="card">
+      <h2>Добавить расход</h2>
+      <form id="exp-form" novalidate>
+        <label>За что платили
+          <input name="title" maxlength="80" placeholder="Отель, ужин, такси…" autocomplete="off">
+          <span class="field-error" data-err="title"></span></label>
+        <div class="grid-2">
+          <label>Категория
+            <select name="category"><option value="">— выберите —</option>
+              ${Object.entries(CATEGORIES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+            <span class="field-error" data-err="category"></span></label>
+          <label>Кто платил
+            <select name="paid_by"><option value="">— выберите —</option>
+              ${participants.map((p) => `<option value="${p.id}">${h(p.name)}</option>`).join('')}</select>
+            <span class="field-error" data-err="paid_by"></span></label>
+        </div>
+        <div class="grid-3">
+          <label>Сумма
+            <input name="amount" inputmode="decimal" placeholder="0">
+            <span class="field-error" data-err="amount"></span></label>
+          <label>Валюта
+            <select name="currency">${CURRENCIES.map((c) => `<option ${c === BASE ? 'selected' : ''}>${c}</option>`).join('')}</select>
+            <span class="field-error" data-err="currency"></span></label>
+          <label class="rate-field" hidden>Курс: за 1 USD
+            <input name="rate" inputmode="decimal">
+            <span class="field-error" data-err="rate"></span></label>
+        </div>
+        <fieldset>
+          <legend>На кого делим <button type="button" class="link" id="split-all">отметить всех</button></legend>
+          <div class="chips">
+            ${participants.map((p) => `<label class="chip"><input type="checkbox" name="split" value="${p.id}" checked> ${h(p.name)}</label>`).join('')}
+          </div>
+          <span class="field-error" data-err="split"></span>
+        </fieldset>
+        <p class="preview muted" aria-live="polite"></p>
+        <p class="form-error" role="alert" hidden></p>
+        <button class="btn btn-primary" type="submit">Добавить расход</button>
+      </form>
+    </section>`;
+}
+
+function settlementHtml(participants, expenses, name) {
+  const bal = computeBalances(participants, expenses);
+  const tr = settle(bal);
+  const cur = [...new Set(expenses.map((e) => e.currency))];
+  return `
+    <p class="muted">Учтено ${expenses.length} расходов в ${cur.length} валютах (${cur.join(', ')}), всё пересчитано в USD по курсу на момент оплаты.</p>
+    ${tr.length ? `<ol class="transfers">${tr.map((t) => `<li><b>${h(name[t.from])}</b> → <b>${h(name[t.to])}</b>: ${fmt(t.cents / 100)}</li>`).join('')}</ol>`
+      : '<p>Все в расчёте — никто никому не должен.</p>'}
+    <details><summary>Баланс каждого участника</summary>
+      <ul class="balances">${participants.map((p) => {
+        const c = bal.get(p.id);
+        return `<li>${h(p.name)}: <b class="${c < 0 ? 'neg' : c > 0 ? 'pos' : ''}">${c > 0 ? '+' : ''}${fmt(c / 100)}</b> <span class="muted">${c > 0 ? 'ему(ей) должны' : c < 0 ? 'должен(на)' : 'в расчёте'}</span></li>`;
+      }).join('')}</ul>
+    </details>`;
+}
+
+function bindTrip() {
+  const { participants, expenses, trip, plan } = state.data;
+  const token = state.token;
+
+  // --- форма расхода
+  const form = document.getElementById('exp-form');
+  if (form) {
+    const rateField = form.querySelector('.rate-field');
+    const rateInput = form.querySelector('[name="rate"]');
+    const cur = form.querySelector('[name="currency"]');
+    const preview = form.querySelector('.preview');
+
+    const readForm = () => {
+      const fd = new FormData(form);
+      return {
+        title: fd.get('title'), category: fd.get('category'), amount: fd.get('amount'), currency: fd.get('currency'),
+        rate: fd.get('rate'), paid_by: fd.get('paid_by'), split: fd.getAll('split'),
+      };
+    };
+    const updatePreview = () => {
+      const f = readForm();
+      const amount = parseNum(f.amount);
+      const rate = f.currency === BASE ? 1 : parseNum(f.rate);
+      const n = f.split.length;
+      if (amount > 0 && rate > 0 && n) {
+        const base = toBase(amount, rate);
+        preview.textContent = `${f.currency !== BASE ? `≈ ${fmt(base)} · ` : ''}по ${fmt(round2(base / n))} на ${n === participants.length ? 'каждого из ' + n : n + ' чел.'}`;
+      } else preview.textContent = '';
+    };
+    const onCurrency = () => {
+      const isBase = cur.value === BASE;
+      rateField.hidden = isBase;
+      rateField.firstChild.textContent = `Курс: ${cur.value} за 1 USD`;
+      if (!isBase) rateInput.value = DEFAULT_RATES[cur.value];
+      updatePreview();
+    };
+    cur.addEventListener('change', onCurrency);
+    form.addEventListener('input', () => { state.reqId = null; updatePreview(); });
+    document.getElementById('split-all').addEventListener('click', () => {
+      form.querySelectorAll('[name="split"]').forEach((c) => { c.checked = true; });
+      updatePreview();
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const { errors, value } = validateExpense(readForm(), participants);
+      setErrors(form, errors);
+      formError(form, '');
+      if (Object.keys(errors).length) {
+        track('validation_error', token, { form: 'expense', fields: Object.keys(errors) });
+        return;
+      }
+      // один и тот же id для повторных нажатий на одну и ту же форму → сервер не создаст дубль
+      if (!state.reqId) state.reqId = newId();
+      const btn = form.querySelector('button[type="submit"]');
+      await withBusy(btn, 'Сохраняем…', async () => {
+        try {
+          const res = await rpc('add_expense', {
+            p_token: token, p_request_id: state.reqId, p_title: value.title, p_category: value.category,
+            p_amount: value.amount, p_currency: value.currency, p_rate: value.rate,
+            p_paid_by: value.paid_by, p_split: value.split, p_session: sessionId(),
+          }, { mutation: true });
+          state.reqId = null;
+          toast(res.duplicate ? 'Этот расход уже был сохранён — дубль не создан' : `Расход «${value.title}» сохранён`);
+          await openTrip(token, { silent: true });
+        } catch (err) {
+          formError(form, err.message);
+          if (err.code === 'FORBIDDEN') track('view_only_blocked', token, { action: 'add_expense' });
+          else track('expense_add_failed', token, { code: err.code, currency: value.currency });
+          if (err.code === 'TRIP_NOT_FOUND') state.reqId = null;
+        }
+      });
+    });
+  }
+
+  // --- удаление
+  app.querySelectorAll('[data-del]').forEach((btn) => btn.addEventListener('click', async () => {
+    const e = expenses.find((x) => x.id === btn.dataset.del);
+    const ok = await confirmDialog(`Удалить расход «${e.title}» на ${fmt(e.amount, e.currency)}? Это изменит расчёт долгов, отменить нельзя.`, 'Удалить', true);
+    if (!ok) return;
+    await withBusy(btn, '…', async () => {
+      try {
+        await rpc('delete_expense', { p_token: token, p_expense_id: e.id, p_session: sessionId() }, { mutation: true });
+        toast('Расход удалён');
+      } catch (err) {
+        toast(err.message, 'error');
+        if (err.code === 'FORBIDDEN') track('view_only_blocked', token, { action: 'delete_expense' });
+      }
+      await openTrip(token, { silent: true });
+    });
+  }));
+
+  // --- план
+  const planForm = document.getElementById('plan-form');
+  const editPlan = document.getElementById('edit-plan');
+  if (editPlan) {
+    editPlan.addEventListener('click', () => { planForm.hidden = false; editPlan.hidden = true; planForm.querySelector('input').focus(); });
+    document.getElementById('plan-cancel').addEventListener('click', () => { planForm.hidden = true; editPlan.hidden = false; });
+    planForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(planForm);
+      const raw = Object.fromEntries(Object.keys(CATEGORIES).map((k) => [k, fd.get(`plan_${k}`)]));
+      const { errors, value } = validateTrip({ name: 'x', participants: 'a,b', plan: raw });
+      setErrors(planForm, errors);
+      if (Object.keys(errors).length) return;
+      const changed = Object.keys(CATEGORIES).filter((k) => Number(value.plan[k] || 0) !== Number(plan[k] || 0));
+      if (!changed.length) { toast('План не изменился'); planForm.hidden = true; editPlan.hidden = false; return; }
+      const ok = await confirmDialog(`Сохранить новый план? Изменятся категории: ${changed.map((k) => CATEGORIES[k]).join(', ')}.`, 'Сохранить');
+      if (!ok) return;
+      const btn = planForm.querySelector('button[type="submit"]');
+      await withBusy(btn, 'Сохраняем…', async () => {
+        try {
+          await rpc('update_plan', { p_token: token, p_plan: value.plan, p_session: sessionId() }, { mutation: true });
+          toast('План сохранён');
+          await openTrip(token, { silent: true });
+        } catch (err) { formError(planForm, err.message); }
+      });
+    });
+  }
+
+  // --- расчёт
+  document.getElementById('settle-btn').addEventListener('click', () => {
+    state.showSettlement = true;
+    const name = Object.fromEntries(participants.map((p) => [p.id, p.name]));
+    document.getElementById('settlement').innerHTML = settlementHtml(participants, expenses, name);
+    document.getElementById('settle-btn').textContent = 'Пересчитать';
+    const n = settle(computeBalances(participants, expenses)).length;
+    track('settlement_viewed', token, {
+      transfers: n, expenses: expenses.length,
+      currencies: new Set(expenses.map((x) => x.currency)).size,
+    });
+  });
+
+  // --- копирование ссылок
+  app.querySelectorAll('[data-copy]').forEach((btn) => btn.addEventListener('click', async () => {
+    const input = btn.previousElementSibling;
+    try { await navigator.clipboard.writeText(input.value); toast('Ссылка скопирована'); }
+    catch { input.select(); toast('Выделили ссылку — скопируйте её вручную', 'warn'); }
+  }));
+}
+
+// ---------- старт ----------------------------------------------------------
+window.addEventListener('online', flushQueue);
+flushQueue();
+route();
