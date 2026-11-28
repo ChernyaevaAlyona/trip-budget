@@ -331,7 +331,7 @@ function renderTrip() {
             </div>
             <div class="exp-sum">
               <b>${fmt(e.amount, e.currency)}</b>
-              ${e.currency !== BASE ? `<span>≈ ${fmt(e.amount_base)} · курс ${Number(e.rate_to_base)}</span>` : ''}
+              ${e.currency !== BASE ? `<span>≈ ${fmt(e.amount_base)} · курс ${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 }).format(Number(e.rate_to_base))}</span>` : ''}
             </div>
             ${canEdit ? `<button class="icon-btn" data-del="${e.id}" type="button" aria-label="Удалить расход ${h(e.title)}">✕</button>` : ''}
           </li>`;
