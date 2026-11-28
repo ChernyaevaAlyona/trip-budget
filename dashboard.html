@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Метрики — Бюджет поездки</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <a href="./" class="logo">🧳 Бюджет поездки</a>
+    <span class="toplink">Метрики</span>
+  </header>
+  <main class="wrap">
+    <h1>Панель метрик</h1>
+    <p class="muted">Данные берутся из базы Supabase (таблицы <code>events</code>, <code>trips</code>, <code>expenses</code>, <code>budget_plan</code>) через функцию <code>get_metrics</code>. Каждая метрика считается двумя способами, по журналу событий и по исходным таблицам, и проверяется, совпадают ли результаты.</p>
+    <div class="row-between">
+      <div class="seg" role="group" aria-label="Какие записи показывать">
+        <button type="button" data-demo="false" aria-pressed="true">Фактические</button>
+        <button type="button" data-demo="true" aria-pressed="false">Учебные</button>
+        <button type="button" data-demo="null" aria-pressed="false">Все</button>
+      </div>
+      <button class="btn btn-ghost btn-sm" id="refresh" type="button">Обновить</button>
+    </div>
+    <p id="status" class="muted"></p>
+    <div id="metrics" class="metric-grid"></div>
+
+    <section class="card">
+      <h2>Расходы по валютам</h2>
+      <div id="currencies" class="cur-bars"></div>
+    </section>
+
+    <section class="card">
+      <h2>Исходные события <span class="muted">(последние 50)</span></h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>Когда</th><th>Событие</th><th>Поездка</th><th>Свойства</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table></div>
+    </section>
+  </main>
+  <footer class="foot wrap">Учебный MVP · Группа 14</footer>
+  <script type="module" src="js/dashboard.js"></script>
+</body>
+</html>
