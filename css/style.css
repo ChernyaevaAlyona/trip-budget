@@ -34,6 +34,7 @@
   font-feature-settings: "tnum" 0;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; } /* иначе display у .btn/label перебивает атрибут hidden */
 html { scroll-behavior: smooth; }
 body { margin: 0; line-height: 1.47; font-size: 17px; letter-spacing: -0.022em; }
 .wrap { max-width: 980px; margin: 0 auto; padding: 0 22px; }
@@ -245,6 +246,7 @@ details[open] summary::after { content: " ⌄"; }
 .page-head { padding: 52px 0 18px; }
 .page-head h1 { font-size: 48px; }
 .page-head p { font-size: 19px; color: var(--muted); max-width: 760px; margin: 8px 0 0; }
+.page-head .eyebrow { color: var(--orange); font-size: 17px; margin: 0 0 8px; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 18px 0 8px; }
 .metric-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
 .metric { background: var(--card); border-radius: var(--radius-xl); padding: 26px; margin: 0; box-shadow: var(--shadow); display: flex; flex-direction: column; }
