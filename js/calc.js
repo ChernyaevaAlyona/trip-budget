@@ -38,7 +38,9 @@ export function parseNum(raw) {
 // Сначала считаем точные (дробные) центы, а до целых округляем только итог.
 // Так ошибка у каждого не больше 1 цента и не накапливается от расхода к расходу,
 // а сумма балансов всегда ровно 0.
-export function computeBalances(participants, expenses) {
+// payments — уже сделанные переводы между участниками: «from перевёл to N USD».
+// Перевод уменьшает долг from и то, что должны to; это не расход поездки.
+export function computeBalances(participants, expenses, payments = []) {
   const raw = new Map(participants.map((p) => [p.id, 0]));
   for (const e of expenses) {
     const ids = (e.split_among || []).filter((id) => raw.has(id));
@@ -46,6 +48,12 @@ export function computeBalances(participants, expenses) {
     const total = toCents(e.amount_base);
     raw.set(e.paid_by, raw.get(e.paid_by) + total);
     for (const id of ids) raw.set(id, raw.get(id) - total / ids.length);
+  }
+  for (const p of payments) {
+    if (!raw.has(p.from_id) || !raw.has(p.to_id) || p.from_id === p.to_id) continue;
+    const c = toCents(p.amount_base);
+    raw.set(p.from_id, raw.get(p.from_id) + c);
+    raw.set(p.to_id, raw.get(p.to_id) - c);
   }
   const bal = new Map([...raw].map(([id, v]) => [id, Math.round(v)]));
   let diff = [...bal.values()].reduce((s, v) => s + v, 0);
@@ -114,6 +122,20 @@ export function validateExpense(f, participants) {
   const split = (f.split || []).filter((id) => ids.has(id));
   if (!split.length) errors.split = 'Отметьте хотя бы одного участника';
   return { errors, value: { title, category: f.category, amount, currency: f.currency, rate, paid_by: f.paid_by, split } };
+}
+
+/** Проверка формы перевода между участниками (сумма в USD). */
+export function validatePayment(f, participants) {
+  const errors = {};
+  const ids = new Set(participants.map((p) => p.id));
+  if (!ids.has(f.from_id)) errors.from_id = 'Выберите, кто перевёл';
+  if (!ids.has(f.to_id)) errors.to_id = 'Выберите, кому';
+  else if (f.from_id === f.to_id) errors.to_id = 'Нельзя перевести самому себе';
+  const amount = parseNum(f.amount);
+  if (String(f.amount ?? '').trim() === '') errors.amount = 'Введите сумму';
+  else if (!(round2(amount) > 0)) errors.amount = 'Сумма должна быть положительным числом';
+  else if (amount > 1e8) errors.amount = 'Слишком большая сумма';
+  return { errors, value: { from_id: f.from_id, to_id: f.to_id, amount: round2(amount) } };
 }
 
 /** Проверка формы новой поездки. */

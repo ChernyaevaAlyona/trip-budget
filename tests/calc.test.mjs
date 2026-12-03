@@ -1,7 +1,7 @@
 // Запуск: node --test tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBalances, settle, planVsFact, validateExpense, validateTrip, toBase, parseNum } from '../js/calc.js';
+import { computeBalances, settle, planVsFact, validateExpense, validatePayment, validateTrip, toBase, parseNum } from '../js/calc.js';
 
 const P = [{ id: 'd', name: 'Денис' }, { id: 'a', name: 'Артём' }, { id: 'l', name: 'Алёна' }, { id: 't', name: 'Татьяна' }];
 const ALL = P.map((p) => p.id);
@@ -85,4 +85,50 @@ test('валидация поездки', () => {
   assert.equal(validateTrip({ name: 'X', participants: 'A' }).errors.participants, 'Нужно минимум 2 участника');
   assert.ok(validateTrip({ name: 'X', participants: 'A\nB', plan: { food: '-1' } }).errors.plan_food);
   assert.deepEqual(validateTrip({ name: 'X', participants: 'A\nB', plan: { food: '100' } }).errors, {});
+});
+
+test('перевод между участниками уменьшает долг', () => {
+  const exp = [{ amount_base: 400, paid_by: 'd', split_among: ALL }];
+  // Артём вернул Денису свои 100 USD — он больше никому не должен
+  const bal = computeBalances(P, exp, [{ from_id: 'a', to_id: 'd', amount_base: 100 }]);
+  assert.equal(bal.get('a'), 0);
+  assert.equal(bal.get('d'), 20000);
+  const tr = settle(bal);
+  assert.equal(tr.length, 2);
+  assert.ok(tr.every((t) => t.from !== 'a' && t.to === 'd' && t.cents === 10000));
+});
+
+test('частичный перевод: остаток долга остаётся, сумма балансов — ноль', () => {
+  const exp = [{ amount_base: 428.57, paid_by: 'd', split_among: ALL }];
+  const bal = computeBalances(P, exp, [{ from_id: 'l', to_id: 'd', amount_base: 50 }]);
+  const before = computeBalances(P, exp);
+  assert.equal(bal.get('l'), before.get('l') + 5000);
+  assert.equal([...bal.values()].reduce((s, x) => s + x, 0), 0);
+});
+
+test('если отметить все предложенные переводы, все в расчёте', () => {
+  const exp = [
+    { amount_base: 428.57, paid_by: 'd', split_among: ALL },
+    { amount_base: 42.86, paid_by: 'a', split_among: ALL },
+    { amount_base: 137.93, paid_by: 't', split_among: ['d', 'l', 't'] },
+  ];
+  const payments = settle(computeBalances(P, exp)).map((t) => ({ from_id: t.from, to_id: t.to, amount_base: t.cents / 100 }));
+  const bal = computeBalances(P, exp, payments);
+  assert.ok([...bal.values()].every((v) => v === 0));
+  assert.equal(settle(bal).length, 0);
+});
+
+test('переводы с чужими участниками или самому себе игнорируются', () => {
+  const exp = [{ amount_base: 400, paid_by: 'd', split_among: ALL }];
+  const bal = computeBalances(P, exp, [{ from_id: 'zz', to_id: 'd', amount_base: 100 }, { from_id: 'a', to_id: 'a', amount_base: 5 }]);
+  assert.deepEqual([...bal], [...computeBalances(P, exp)]);
+});
+
+test('валидация перевода', () => {
+  const bad = validatePayment({ from_id: 'a', to_id: 'a', amount: '0,001' }, P).errors;
+  assert.deepEqual(Object.keys(bad).sort(), ['amount', 'to_id']);
+  assert.ok(validatePayment({ from_id: '', to_id: 'zz', amount: '' }, P).errors.from_id);
+  const ok = validatePayment({ from_id: 'a', to_id: 'd', amount: '100,5' }, P);
+  assert.deepEqual(ok.errors, {});
+  assert.equal(ok.value.amount, 100.5);
 });
