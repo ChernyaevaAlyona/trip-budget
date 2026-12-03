@@ -81,7 +81,16 @@ create table if not exists public.payments (
 create index if not exists payments_trip_idx on public.payments(trip_id);
 
 -- Миграция для уже созданной базы: в events добавились типы payment_added / payment_deleted.
-alter table public.events drop constraint if exists events_event_type_check;
+-- Снимаем все старые проверки event_type, как бы они ни назывались, и ставим новую.
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+           where conrelid = 'public.events'::regclass and contype = 'c'
+             and pg_get_constraintdef(oid) like '%event_type%' loop
+    execute format('alter table public.events drop constraint %I', c);
+  end loop;
+end $$;
 alter table public.events add constraint events_event_type_check check (event_type in (
   'trip_created','trip_opened','expense_added','expense_deleted',
   'plan_updated','settlement_viewed','expense_add_failed',
@@ -452,7 +461,8 @@ returns json language sql stable security definer set search_path = public as $$
     'payments_added_events',   (select count(*) from ev where event_type = 'payment_added'),
     'payments_deleted_events', (select count(*) from ev where event_type = 'payment_deleted'),
     'payments_table',          (select count(*) from pay),
-    'trips_with_payment',      (select count(distinct trip_id) from pay),
+    'trips_with_payment',      (select count(distinct pay.trip_id) from pay
+                                 where pay.trip_id in (select ev.trip_id from ev where event_type = 'settlement_viewed')),
     'currencies',              coalesce((select json_object_agg(currency, c)
                                          from (select currency, count(*) c from ex group by currency) s), '{}'::json),
     'events_by_type',          coalesce((select json_object_agg(event_type, c)

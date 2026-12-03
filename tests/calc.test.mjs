@@ -132,3 +132,22 @@ test('валидация перевода', () => {
   assert.deepEqual(ok.errors, {});
   assert.equal(ok.value.amount, 100.5);
 });
+
+test('2000 случайных поездок: перевод сдвигает баланс только двух участников, ровно на свою сумму', () => {
+  let seed = 7; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let k = 0; k < 2000; k++) {
+    const n = 2 + rnd(11); const Q = [...Array(n)].map((_, i) => ({ id: 'p' + i }));
+    const exp = [...Array(1 + rnd(15))].map(() => {
+      const split = Q.filter(() => rnd(10) < 7).map((p) => p.id); if (!split.length) split.push(Q[0].id);
+      return { amount_base: (1 + rnd(100000)) / 100, paid_by: Q[rnd(n)].id, split_among: split };
+    });
+    const before = computeBalances(Q, exp);
+    const c = 1 + rnd(5000);
+    const after = computeBalances(Q, exp, [{ from_id: 'p0', to_id: 'p1', amount_base: c / 100 }]);
+    assert.equal(after.get('p0'), before.get('p0') + c);
+    assert.equal(after.get('p1'), before.get('p1') - c);
+    for (const p of Q.slice(2)) assert.equal(after.get(p.id), before.get(p.id));
+    const all = settle(before).map((t) => ({ from_id: t.from, to_id: t.to, amount_base: t.cents / 100 }));
+    assert.ok([...computeBalances(Q, exp, all).values()].every((v) => v === 0));
+  }
+});

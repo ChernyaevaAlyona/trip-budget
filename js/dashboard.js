@@ -64,7 +64,7 @@ const METRICS = [
     name: 'Отмечают переводы',
     value: (m) => pct(m.trips_with_payment ?? 0, m.trips_with_settlement),
     what: 'Пользуются ли группы закрытием долгов в сервисе: после расчёта отмечают, что деньги уже переведены.',
-    how: 'Поездки хотя бы с одним переводом / поездки, где смотрели расчёт долгов.',
+    how: 'Поездки, где смотрели расчёт и отметили хотя бы один перевод / поездки, где смотрели расчёт долгов.',
     src: 'events: payment_added − payment_deleted; таблица payments.',
     detail: (m) => `${m.trips_with_payment ?? 0} из ${plural(m.trips_with_settlement, 'поездки', 'поездок', 'поездок')} с расчётом`,
     recon: (m) => [(m.payments_added_events ?? 0) - (m.payments_deleted_events ?? 0), m.payments_table ?? 0],

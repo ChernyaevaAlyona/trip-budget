@@ -49,12 +49,6 @@ export function computeBalances(participants, expenses, payments = []) {
     raw.set(e.paid_by, raw.get(e.paid_by) + total);
     for (const id of ids) raw.set(id, raw.get(id) - total / ids.length);
   }
-  for (const p of payments) {
-    if (!raw.has(p.from_id) || !raw.has(p.to_id) || p.from_id === p.to_id) continue;
-    const c = toCents(p.amount_base);
-    raw.set(p.from_id, raw.get(p.from_id) + c);
-    raw.set(p.to_id, raw.get(p.to_id) - c);
-  }
   const bal = new Map([...raw].map(([id, v]) => [id, Math.round(v)]));
   let diff = [...bal.values()].reduce((s, v) => s + v, 0);
   // остаток от округления снимаем с тех, у кого округление дало наибольшую ошибку
@@ -64,6 +58,14 @@ export function computeBalances(participants, expenses, payments = []) {
     const step = diff > 0 ? -1 : 1;
     bal.set(ids[i], bal.get(ids[i]) + step);
     diff += step;
+  }
+  // Переводы — целые центы, поэтому прибавляем их уже после округления:
+  // так перевод меняет баланс только двух своих участников, ровно на свою сумму.
+  for (const p of payments) {
+    if (!bal.has(p.from_id) || !bal.has(p.to_id) || p.from_id === p.to_id) continue;
+    const c = toCents(p.amount_base);
+    bal.set(p.from_id, bal.get(p.from_id) + c);
+    bal.set(p.to_id, bal.get(p.to_id) - c);
   }
   return bal;
 }
