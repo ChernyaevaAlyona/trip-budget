@@ -1,7 +1,7 @@
 // Запуск: node --test tests/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBalances, settle, planVsFact, validateExpense, validatePayment, validateTrip, toBase, parseNum } from '../js/calc.js';
+import { computeBalances, settle, planVsFact, validateExpense, validatePayment, validateTrip, toBase, parseNum, debtInCurrency, paymentBase, DEFAULT_RATES } from '../js/calc.js';
 
 const P = [{ id: 'd', name: 'Денис' }, { id: 'a', name: 'Артём' }, { id: 'l', name: 'Алёна' }, { id: 't', name: 'Татьяна' }];
 const ALL = P.map((p) => p.id);
@@ -149,5 +149,35 @@ test('2000 случайных поездок: перевод сдвигает б
     for (const p of Q.slice(2)) assert.equal(after.get(p.id), before.get(p.id));
     const all = settle(before).map((t) => ({ from_id: t.from, to_id: t.to, amount_base: t.cents / 100 }));
     assert.ok([...computeBalances(Q, exp, all).values()].every((v) => v === 0));
+  }
+});
+
+test('перевод в валюте: проверка курса и суммы', () => {
+  const ok = validatePayment({ from_id: 'a', to_id: 'd', currency: 'RUB', rate: '80', amount: '8 000' }, P);
+  assert.deepEqual(ok.errors, {});
+  assert.deepEqual([ok.value.currency, ok.value.amount, ok.value.rate], ['RUB', 8000, 80]);
+  assert.ok(validatePayment({ from_id: 'a', to_id: 'd', currency: 'RUB', rate: '0', amount: '10' }, P).errors.rate);
+  assert.ok(validatePayment({ from_id: 'a', to_id: 'd', currency: 'GBP', rate: '1', amount: '10' }, P).errors.currency);
+  assert.equal(validatePayment({ from_id: 'a', to_id: 'd', currency: 'UZS', rate: '12000', amount: '10' }, P).errors.amount, 'В USD получается меньше цента');
+  // для USD курс всегда 1, что бы ни было в поле
+  assert.equal(validatePayment({ from_id: 'a', to_id: 'd', currency: 'USD', rate: 'мусор', amount: '5' }, P).value.rate, 1);
+});
+
+test('калькулятор: долг в валюте и обратно', () => {
+  assert.equal(debtInCurrency(115.36, 80), 9228.8);
+  assert.equal(debtInCurrency(115.36, 0.87), 100.36);
+  assert.equal(paymentBase(9228.8, 80, 115.36), 115.36);
+  assert.equal(paymentBase(5000, 80, 115.36), 62.5);        // частичный перевод
+  assert.equal(paymentBase(100.36, 0.87), 115.36);           // без долга — честный пересчёт
+});
+
+test('2000 долгов: перевод суммы из калькулятора закрывает долг ровно до цента во всех валютах', () => {
+  let seed = 11; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let k = 0; k < 2000; k++) {
+    const debt = (1 + rnd(500000)) / 100;
+    for (const [cur, rate] of Object.entries(DEFAULT_RATES)) {
+      const amount = debtInCurrency(debt, rate);
+      assert.equal(paymentBase(amount, rate, debt), debt, `${cur} ${debt}`);
+    }
   }
 });
