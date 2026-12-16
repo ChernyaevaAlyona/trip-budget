@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Проверка: кто кому должен — Бюджет поездки</title>
+  <link rel="stylesheet" href="css/style.css">
+  <style>
+    .t-wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 60px; }
+    .t-step[hidden] { display: none; }
+    .t-progress { color: var(--muted); font-size: 14px; margin: 0 0 6px; }
+    .t-frame { width: 100%; height: 62vh; min-height: 420px; border: 1px solid var(--hair); border-radius: 18px; background: var(--bg); }
+    .t-tg { background: #e6ebee; border-radius: 18px; padding: 18px 14px; min-height: 260px; }
+    .t-tg-head { font-size: 13px; color: #6d7883; text-align: center; margin-bottom: 12px; }
+    .t-bubble { background: #fff; border-radius: 16px 16px 16px 4px; padding: 10px 14px 8px; max-width: 520px; white-space: pre-wrap; font-size: 16px; line-height: 1.4; box-shadow: 0 1px 1px rgba(0,0,0,.08); }
+    .t-bubble b { color: #2b79c2; font-weight: 600; display: block; margin-bottom: 4px; }
+    .t-bubble a { color: #2b79c2; word-break: break-all; }
+    .t-bubble small { display: block; text-align: right; color: #8b98a5; font-size: 12px; margin-top: 4px; }
+    .t-answer { position: sticky; bottom: 0; background: var(--card); border-top: 1px solid var(--hair); padding: 14px 0 6px; margin-top: 14px; }
+    .t-answer .grid-2 { align-items: end; }
+    .t-msg { min-height: 22px; margin: 8px 0 0; font-size: 15px; }
+    .t-bad { color: var(--red); }
+    .t-code { width: 100%; min-height: 120px; font: 14px/1.4 ui-monospace, Menlo, monospace; padding: 12px; border-radius: 12px; border: 1px solid var(--hair); }
+    .t-choice { display: flex; gap: 10px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <main class="t-wrap">
+
+    <!-- 0. Начало -->
+    <section class="card t-step" id="s-start">
+      <h1>Кто кому должен?</h1>
+      <p>Проверка займёт 3–4 минуты. Вы получите два коротких задания про поездку компании друзей. В каждом нужно найти, <b>кому и сколько вы должны</b>. Страница засекает время, имя мы не спрашиваем.</p>
+      <form id="f-start" novalidate>
+        <label>Кто прислал вам ссылку
+          <select name="from" required>
+            <option value="">— выберите —</option>
+            <option>Денис</option><option>Артём</option><option>Алёна</option><option>Татьяна</option>
+          </select>
+          <span class="field-error" data-err="from"></span>
+        </label>
+        <fieldset>
+          <legend>Вы ездили в поездку компанией от 3 человек за последний год и делили расходы?</legend>
+          <div class="t-choice">
+            <label class="chip"><input type="radio" name="trip" value="да"> Да</label>
+            <label class="chip"><input type="radio" name="trip" value="нет"> Нет</label>
+          </div>
+          <span class="field-error" data-err="trip"></span>
+        </fieldset>
+        <button class="btn btn-primary btn-block-sm" type="submit">Начать</button>
+      </form>
+    </section>
+
+    <!-- 1–2. Задания -->
+    <section class="card t-step" id="s-task" hidden>
+      <p class="t-progress" id="t-progress"></p>
+      <h2 id="t-title"></h2>
+      <p id="t-intro"></p>
+      <button class="btn btn-primary" id="t-go" type="button">Показать и засечь время</button>
+      <div id="t-content" hidden></div>
+      <form class="t-answer" id="f-answer" hidden novalidate>
+        <div class="grid-2">
+          <label>Кому вы должны
+            <select name="to">
+              <option value="">— выберите —</option>
+              <option>Денис</option><option>Артём</option><option>Алёна</option><option>Татьяна</option><option>Никому</option>
+            </select>
+          </label>
+          <label>Сколько, USD
+            <input name="amount" inputmode="decimal" placeholder="0" autocomplete="off">
+          </label>
+        </div>
+        <p class="t-msg" id="t-msg" aria-live="polite"></p>
+        <div class="row-between">
+          <button class="link" type="button" id="t-skip">Не могу найти</button>
+          <button class="btn btn-primary" type="submit">Ответить</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 3. Вопрос -->
+    <section class="card t-step" id="s-q" hidden>
+      <h2>Последний вопрос</h2>
+      <form id="f-q" novalidate>
+        <fieldset>
+          <legend>Где было понятнее, кому и сколько вы должны?</legend>
+          <div class="t-choice">
+            <label class="chip"><input type="radio" name="better" value="сайт"> На сайте</label>
+            <label class="chip"><input type="radio" name="better" value="Telegram"> В сообщении Telegram</label>
+            <label class="chip"><input type="radio" name="better" value="одинаково"> Одинаково</label>
+          </div>
+        </fieldset>
+        <label>Что мешало или помогало? (можно пропустить)
+          <textarea name="note" rows="3" maxlength="300"></textarea>
+        </label>
+        <button class="btn btn-primary btn-block-sm" type="submit">Готово</button>
+      </form>
+    </section>
+
+    <!-- 4. Результат -->
+    <section class="card t-step" id="s-done" hidden>
+      <h2>Спасибо!</h2>
+      <p>Скопируйте результат и отправьте его тому, кто прислал ссылку.</p>
+      <textarea class="t-code" id="t-code" readonly></textarea>
+      <p><button class="btn btn-primary" id="t-copy" type="button">Скопировать результат</button> <span class="muted" id="t-copied"></span></p>
+    </section>
+  </main>
+
+  <script>
+  {
+    // Учебная поездка «Стамбул»: ссылка только для просмотра (изменить ничего нельзя).
+    const VIEW_URL = 'index.html#/t/e435f25d-5249-486b-8d37-d5c4d912eabe';
+    // Ровно то сообщение, которое бот отправляет в Telegram для этой поездки.
+    const TG_TEXT = '💸 Бюджет поездки «Стамбул: 4 друга, 3 дня (учебный пример)»\n\nКто кому сколько должен:\n• Артём → Денис: 89,91 USD\n• Татьяна → Денис: 72,06 USD\n\nУже учтено переводов: 1\n\nПосмотреть расходы: https://denismakukh.github.io/trip-budget/#/t/e435f25d-5249-486b-8d37-d5c4d912eabe';
+    const TASKS = {
+      A: { name: 'сайт', who: 'Артём', to: 'Денис', amount: 89.91,
+           intro: 'Вы — <b>Артём</b>. Друзья прислали ссылку на поездку в сервисе. Найдите на сайте, кому и сколько вы должны, и введите ответ внизу.' },
+      B: { name: 'Telegram', who: 'Татьяна', to: 'Денис', amount: 72.06,
+           intro: 'Вы — <b>Татьяна</b>. В чат компании пришло сообщение от бота. Найдите, кому и сколько вы должны, и введите ответ внизу.' },
+    };
+    const $ = (id) => document.getElementById(id);
+    const show = (id) => document.querySelectorAll('.t-step').forEach((s) => { s.hidden = s.id !== id; });
+    const fmt = (sec) => sec.toFixed(1).replace('.', ',');
+    const num = (v) => Number(String(v).replace(/\s/g, '').replace(',', '.'));
+
+    // порядок условий чередуется: у половины участников сначала сайт, у половины — Telegram
+    let order;
+    try { order = sessionStorage.getItem('tb_test_order'); } catch { order = null; }
+    if (!order) { order = Math.random() < 0.5 ? 'AB' : 'BA'; try { sessionStorage.setItem('tb_test_order', order); } catch {} }
+
+    const r = { from: '', trip: '', order: order === 'AB' ? 'A → B' : 'B → A', A: null, B: null, better: '', note: '' };
+    let step = 0, t0 = 0, errors = 0;
+
+    $('f-start').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      document.querySelector('[data-err=from]').textContent = fd.get('from') ? '' : 'Выберите, кто прислал ссылку';
+      document.querySelector('[data-err=trip]').textContent = fd.get('trip') ? '' : 'Выберите ответ';
+      if (!fd.get('from') || !fd.get('trip')) return;
+      r.from = fd.get('from'); r.trip = fd.get('trip');
+      startTask();
+    });
+
+    function startTask() {
+      const t = TASKS[order[step]];
+      $('t-progress').textContent = `Задание ${step + 1} из 2`;
+      $('t-title').textContent = t.name === 'сайт' ? 'Поездка на сайте' : 'Сообщение в Telegram';
+      $('t-intro').innerHTML = t.intro + ' Время пойдёт, когда вы нажмёте кнопку.';
+      $('t-go').hidden = false; $('t-content').hidden = true; $('f-answer').hidden = true;
+      $('f-answer').reset(); $('t-msg').textContent = '';
+      show('s-task'); window.scrollTo(0, 0);
+    }
+
+    $('t-go').addEventListener('click', () => {
+      const t = TASKS[order[step]];
+      $('t-content').innerHTML = t.name === 'сайт'
+        ? `<iframe class="t-frame" src="${VIEW_URL}" title="Поездка на сайте"></iframe>`
+        : `<div class="t-tg"><div class="t-tg-head">Стамбул — друзья</div><div class="t-bubble"><b>Бюджет поездки</b></div></div>`;
+      if (t.name !== 'сайт') {
+        const b = $('t-content').querySelector('.t-bubble');
+        const body = document.createElement('div');
+        body.textContent = TG_TEXT;
+        b.appendChild(body);
+        const time = document.createElement('small');
+        time.textContent = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+        b.appendChild(time);
+      }
+      $('t-go').hidden = true; $('t-content').hidden = false; $('f-answer').hidden = false;
+      errors = 0; t0 = performance.now();
+    });
+
+    function finish(gaveUp) {
+      const t = TASKS[order[step]];
+      r[order[step]] = { sec: (performance.now() - t0) / 1000, errors, gaveUp };
+      step += 1;
+      if (step < 2) startTask(); else { show('s-q'); window.scrollTo(0, 0); }
+    }
+
+    $('f-answer').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const t = TASKS[order[step]];
+      const fd = new FormData(e.target);
+      const ok = fd.get('to') === t.to && Math.abs(num(fd.get('amount')) - t.amount) <= 1;
+      if (!fd.get('to') || !String(fd.get('amount')).trim()) { $('t-msg').textContent = 'Выберите, кому, и введите сумму'; $('t-msg').className = 't-msg t-bad'; return; }
+      if (!ok) { errors += 1; $('t-msg').textContent = 'Не совсем так — посмотрите ещё раз'; $('t-msg').className = 't-msg t-bad'; return; }
+      finish(false);
+    });
+    $('t-skip').addEventListener('click', () => finish(true));
+
+    $('f-q').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      r.better = fd.get('better') || '—'; r.note = String(fd.get('note') || '').trim().replace(/\s+/g, ' ');
+      const line = (k) => `${k} (${TASKS[k].name}): ${r[k].gaveUp ? 'не нашёл(ла), ' : ''}${fmt(r[k].sec)} с, ошибок ${r[k].errors}`;
+      $('t-code').value = [
+        'Проверка «Бюджет поездки»',
+        `Ссылку прислал(а): ${r.from} · поездки компанией: ${r.trip} · порядок: ${r.order}`,
+        line('A'), line('B'),
+        `Понятнее: ${r.better}${r.note ? ' · ' + r.note : ''}`,
+        `Время: ${new Date().toLocaleString('ru-RU')}`,
+      ].join('\n');
+      try { sessionStorage.removeItem('tb_test_order'); } catch {}
+      show('s-done'); window.scrollTo(0, 0);
+    });
+
+    $('t-copy').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText($('t-code').value); $('t-copied').textContent = 'Скопировано'; }
+      catch { $('t-code').select(); $('t-copied').textContent = 'Выделили текст — скопируйте его вручную'; }
+    });
+
+    show('s-start');
+  }
+  </script>
+</body>
+</html>

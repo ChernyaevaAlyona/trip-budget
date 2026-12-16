@@ -6,6 +6,7 @@
 - **Панель метрик:** https://denismakukh.github.io/trip-budget/dashboard.html
 - **Отчёт для сдачи ДЗ №2** (сценарий, схема данных, проверки, вклад, роль ИИ): [docs/REPORT.md](docs/REPORT.md)
 - **Переводы между участниками** (отметить, что долг уже вернули): [docs/PAYMENTS.md](docs/PAYMENTS.md)
+- **ДЗ №3: интеграция с Telegram и проверка гипотезы:** [docs/REPORT_DZ3.md](docs/REPORT_DZ3.md), настройка — [docs/TELEGRAM_SETUP.md](docs/TELEGRAM_SETUP.md), страница проверки — https://denismakukh.github.io/trip-budget/test.html
 
 ## Как устроено
 
