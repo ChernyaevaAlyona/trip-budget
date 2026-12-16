@@ -5,6 +5,8 @@
 -- =====================================================================
 
 create extension if not exists pgcrypto;
+-- pg_net: HTTP-запросы из базы (отправка сообщения в Telegram). На Supabase есть, нужно только включить.
+create extension if not exists pg_net;
 
 -- ---------- Таблицы ---------------------------------------------------
 
@@ -58,7 +60,8 @@ create table if not exists public.events (
                 'trip_created','trip_opened','expense_added','expense_deleted',
                 'plan_updated','settlement_viewed','expense_add_failed',
                 'validation_error','duplicate_blocked','view_only_blocked',
-                'payment_added','payment_deleted')),
+                'payment_added','payment_deleted',
+                'telegram_requested','telegram_sent','telegram_failed')),
   props       jsonb not null default '{}'::jsonb,
   is_demo     boolean not null default false,
   created_at  timestamptz not null default now()
@@ -92,6 +95,28 @@ alter table public.payments add column if not exists rate_to_base numeric(18,6) 
 update public.payments set amount = amount_base where amount is null;
 alter table public.payments alter column amount set not null;
 
+-- Журнал отправок в Telegram: одна строка = один итог долгов, отправленный в чат.
+-- idem_key — ключ повтора: та же поездка и тот же набор долгов дают тот же ключ,
+-- поэтому повторное нажатие не создаёт второе сообщение.
+create table if not exists public.telegram_log (
+  id            bigserial primary key,
+  trip_id       uuid not null references public.trips(id) on delete cascade,
+  idem_key      text not null unique,
+  status        text not null check (status in ('pending','sent','failed')),
+  attempts      int  not null default 1,
+  request_id    bigint,                      -- id запроса в pg_net (net._http_response.id)
+  tg_message_id bigint,                      -- номер сообщения в Telegram, если доставлено
+  error         text,                        -- причина ошибки от Telegram или сети
+  test_error    boolean not null default false, -- последняя попытка была учебной проверкой ошибки
+  text          text not null,               -- что ушло в чат
+  transfers     jsonb not null,
+  is_demo       boolean not null default false,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  sent_at       timestamptz
+);
+create index if not exists telegram_log_trip_idx on public.telegram_log(trip_id, id desc);
+
 -- Миграция для уже созданной базы: в events добавились типы payment_added / payment_deleted.
 -- Снимаем все старые проверки event_type, как бы они ни назывались, и ставим новую.
 do $$
@@ -107,7 +132,8 @@ alter table public.events add constraint events_event_type_check check (event_ty
   'trip_created','trip_opened','expense_added','expense_deleted',
   'plan_updated','settlement_viewed','expense_add_failed',
   'validation_error','duplicate_blocked','view_only_blocked',
-  'payment_added','payment_deleted'));
+  'payment_added','payment_deleted',
+  'telegram_requested','telegram_sent','telegram_failed'));
 
 -- ---------- Права доступа ---------------------------------------------
 -- Прямой доступ к таблицам закрыт: RLS включён, политик для anon нет.
@@ -120,9 +146,10 @@ alter table public.budget_plan  enable row level security;
 alter table public.expenses     enable row level security;
 alter table public.events       enable row level security;
 alter table public.payments     enable row level security;
+alter table public.telegram_log enable row level security;
 
 revoke all on public.trips, public.participants, public.budget_plan,
-              public.expenses, public.events, public.payments from anon, authenticated;
+              public.expenses, public.events, public.payments, public.telegram_log from anon, authenticated;
 
 -- ---------- Вспомогательная функция -----------------------------------
 
@@ -513,6 +540,246 @@ returns json language sql stable security definer set search_path = public as $$
   ) x;
 $$;
 
+-- ---------- Интеграция с Telegram: итог долгов в чат --------------------
+-- Настройки хранятся в Supabase Vault (Project Settings → Vault), не в коде:
+--   telegram_bot_token — токен бота от @BotFather
+--   telegram_chat_id   — id чата, куда бот пишет (тестовый чат команды)
+-- Процесс: кнопка в поездке → проверка прав и долгов → запись в журнал (pending)
+--          → HTTP-запрос sendMessage через pg_net → проверка ответа (sent / failed).
+
+create or replace function public._tg_setting(p_name text)
+returns text language sql stable security definer set search_path = public as $$
+  select decrypted_secret from vault.decrypted_secrets where name = p_name limit 1;
+$$;
+revoke execute on function public._tg_setting(text) from public, anon, authenticated;
+
+-- 1234.5 → «1 234,5», 40 → «40»: как fmt() на сайте
+create or replace function public._fmt_usd(p_cents bigint)
+returns text language sql immutable as $$
+  select regexp_replace(
+           replace(regexp_replace(to_char(p_cents / 100.0, 'FM999999999990.00'), '\.?0+$', ''), '.', ','),
+           '(\d)(?=(\d{3})+(,|$))', '\1 ', 'g') || ' USD';
+$$;
+
+-- Отправить (или повторить) одну попытку: запрос в Telegram через pg_net.
+create or replace function public._tg_fire(p_id bigint, p_test_error boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare v_token text := _tg_setting('telegram_bot_token');
+        v_chat  text := _tg_setting('telegram_chat_id');
+        v_text  text; v_req bigint;
+begin
+  if v_token is null or v_chat is null then
+    raise exception 'TG_NOT_CONFIGURED';
+  end if;
+  -- учебная проверка ошибки: несуществующий чат, Telegram честно ответит ошибкой
+  if p_test_error then v_chat := '0'; end if;
+  select text into v_text from telegram_log where id = p_id;
+  v_req := net.http_post(
+    url := 'https://api.telegram.org/bot' || v_token || '/sendMessage',
+    body := jsonb_build_object('chat_id', v_chat, 'text', v_text, 'disable_web_page_preview', true),
+    headers := '{"Content-Type": "application/json"}'::jsonb,
+    timeout_milliseconds := 8000);
+  update telegram_log set request_id = v_req, status = 'pending', error = null,
+                          test_error = p_test_error, updated_at = now()
+  where id = p_id;
+end $$;
+revoke execute on function public._tg_fire(bigint, boolean) from public, anon, authenticated;
+
+-- Проверить ответ Telegram по попытке и записать итог. Возвращает строку журнала для сайта.
+create or replace function public._tg_resolve(p_id bigint)
+returns json language plpgsql security definer set search_path = public as $$
+declare l telegram_log; r record; v_body jsonb;
+begin
+  select * into l from telegram_log where id = p_id;
+  if l.status = 'pending' and l.request_id is not null then
+    select * into r from net._http_response where id = l.request_id;
+    if found then
+      begin v_body := r.content::jsonb; exception when others then v_body := null; end;
+      if coalesce(r.timed_out, false) or r.error_msg is not null then
+        update telegram_log set status = 'failed', updated_at = now(),
+               error = coalesce(r.error_msg, 'Telegram не ответил вовремя') where id = p_id;
+      elsif r.status_code = 200 and coalesce((v_body->>'ok')::boolean, false) then
+        update telegram_log set status = 'sent', updated_at = now(), sent_at = now(), error = null,
+               tg_message_id = (v_body #>> '{result,message_id}')::bigint where id = p_id;
+      else
+        update telegram_log set status = 'failed', updated_at = now(),
+               error = coalesce(v_body->>'description', 'HTTP ' || r.status_code) where id = p_id;
+      end if;
+      select * into l from telegram_log where id = p_id;
+      insert into events(trip_id, event_type, props, is_demo)
+      values (l.trip_id, case when l.status = 'sent' then 'telegram_sent' else 'telegram_failed' end,
+              jsonb_build_object('log_id', l.id, 'attempt', l.attempts, 'message_id', l.tg_message_id,
+                                 'error', l.error, 'test_error', l.test_error), l.is_demo);
+    elsif l.updated_at < now() - interval '60 seconds' then
+      update telegram_log set status = 'failed', updated_at = now(), error = 'Нет ответа от Telegram за 60 секунд'
+      where id = p_id;
+      select * into l from telegram_log where id = p_id;
+      insert into events(trip_id, event_type, props, is_demo)
+      values (l.trip_id, 'telegram_failed', jsonb_build_object('log_id', l.id, 'attempt', l.attempts, 'error', l.error), l.is_demo);
+    end if;
+  end if;
+  return json_build_object('id', l.id, 'status', l.status, 'attempts', l.attempts,
+                           'message_id', l.tg_message_id, 'error', l.error, 'test_error', l.test_error,
+                           'created_at', l.created_at, 'sent_at', l.sent_at, 'text', l.text);
+end $$;
+revoke execute on function public._tg_resolve(bigint) from public, anon, authenticated;
+
+-- Главная функция: «Отправить итог в Telegram».
+-- p_transfers — долги, как их показывает сайт: [{"from": uuid, "to": uuid, "cents": 8991}, ...].
+-- Сервер не верит им на слово: пересчитывает баланс каждого участника по расходам и переводам
+-- и сверяет с точностью до 2 центов (округление). Иначе в чат можно было бы отправить выдуманные долги.
+-- p_test_error — только для учебных поездок: отправить в несуществующий чат, чтобы показать обработку ошибки.
+create or replace function public.telegram_send(
+  p_token uuid, p_transfers jsonb, p_test_error boolean default false, p_session text default null)
+returns json language plpgsql security definer set search_path = public as $$
+declare r record; t trips; l telegram_log; v_key text; v_text text; v_line text;
+        v_canon jsonb; v_bad int; v_payments int;
+begin
+  select * into r from _trip_role(p_token);
+  if r.trip_id is null then raise exception 'TRIP_NOT_FOUND'; end if;
+  if r.role <> 'edit' then raise exception 'FORBIDDEN'; end if;
+  if coalesce(p_test_error, false) and not r.is_demo then
+    raise exception 'INVALID:Проверку ошибки можно запускать только на учебной поездке';
+  end if;
+  if p_transfers is null or jsonb_typeof(p_transfers) <> 'array' or jsonb_array_length(p_transfers) > 50 then
+    raise exception 'INVALID:Неверный список долгов';
+  end if;
+
+  -- долги: формат, участники этой поездки, суммы
+  if exists (select 1 from jsonb_array_elements(p_transfers) x
+             where jsonb_typeof(x->'cents') <> 'number' or (x->>'cents')::numeric <= 0
+                or (x->>'cents')::numeric <> trunc((x->>'cents')::numeric)
+                or x->>'from' = x->>'to'
+                or not exists (select 1 from participants p where p.trip_id = r.trip_id and p.id::text = x->>'from')
+                or not exists (select 1 from participants p where p.trip_id = r.trip_id and p.id::text = x->>'to')) then
+    raise exception 'INVALID:Долги не совпадают с участниками поездки';
+  end if;
+
+  -- сверка с пересчётом на сервере
+  with bal as (
+    select p.id,
+      coalesce((select sum(e.amount_base) from expenses e where e.trip_id = r.trip_id and e.paid_by = p.id), 0)
+      - coalesce((select sum(e.amount_base / (select count(*) from unnest(e.split_among) s
+                                              join participants q on q.id = s and q.trip_id = r.trip_id))
+                  from expenses e where e.trip_id = r.trip_id and p.id = any(e.split_among)), 0)
+      + coalesce((select sum(m.amount_base) from payments m where m.trip_id = r.trip_id and m.from_id = p.id), 0)
+      - coalesce((select sum(m.amount_base) from payments m where m.trip_id = r.trip_id and m.to_id = p.id), 0)
+      as raw
+    from participants p where p.trip_id = r.trip_id
+  ), net as (
+    select p.id,
+      coalesce((select sum((x->>'cents')::bigint) from jsonb_array_elements(p_transfers) x where x->>'to' = p.id::text), 0)
+      - coalesce((select sum((x->>'cents')::bigint) from jsonb_array_elements(p_transfers) x where x->>'from' = p.id::text), 0)
+      as cents
+    from participants p where p.trip_id = r.trip_id
+  )
+  select count(*) into v_bad from bal join net using (id) where abs(round(bal.raw * 100) - net.cents) > 2;
+  if v_bad > 0 then
+    raise exception 'INVALID:Долги устарели: обновите страницу и нажмите «Рассчитать долги» ещё раз';
+  end if;
+
+  -- ключ повтора: поездка + отсортированный набор долгов
+  select coalesce(jsonb_agg(jsonb_build_object('from', x->>'from', 'to', x->>'to', 'cents', (x->>'cents')::bigint)
+                            order by x->>'from', x->>'to'), '[]'::jsonb)
+  into v_canon from jsonb_array_elements(p_transfers) x;
+  v_key := md5(r.trip_id::text || ':' || v_canon::text);
+
+  select * into l from telegram_log where idem_key = v_key;
+  if found then
+    if l.status in ('sent', 'pending') then
+      -- то же самое действие ещё раз: второе сообщение не отправляем
+      insert into events(trip_id, session_id, event_type, props, is_demo)
+      values (r.trip_id, left(p_session, 64), 'duplicate_blocked',
+              jsonb_build_object('form', 'telegram', 'log_id', l.id, 'status', l.status), r.is_demo);
+      return json_build_object('duplicate', true, 'log', _tg_resolve(l.id));
+    end if;
+    -- прошлая попытка с ошибкой: повторяем ту же запись журнала
+    update telegram_log set attempts = attempts + 1, updated_at = now() where id = l.id;
+    perform _tg_fire(l.id, coalesce(p_test_error, false));
+    insert into events(trip_id, session_id, event_type, props, is_demo)
+    values (r.trip_id, left(p_session, 64), 'telegram_requested',
+            jsonb_build_object('log_id', l.id, 'attempt', l.attempts + 1, 'test_error', coalesce(p_test_error, false)), r.is_demo);
+    return json_build_object('duplicate', false, 'retry', true, 'log', _tg_resolve(l.id));
+  end if;
+
+  -- текст сообщения
+  select * into t from trips where id = r.trip_id;
+  select count(*) into v_payments from payments where trip_id = r.trip_id;
+  select string_agg('• ' || pf.name || ' → ' || pt.name || ': ' || _fmt_usd((x->>'cents')::bigint), E'\n'
+                    order by (x->>'cents')::bigint desc)
+  into v_line
+  from jsonb_array_elements(p_transfers) x
+  join participants pf on pf.id::text = x->>'from'
+  join participants pt on pt.id::text = x->>'to';
+  v_text := '💸 Бюджет поездки «' || t.name || '»' || E'\n\n'
+    || case when v_line is null then 'Все в расчёте — никто никому не должен.'
+            else 'Кто кому сколько должен:' || E'\n' || v_line end
+    || case when v_payments > 0 then E'\n\n' || 'Уже учтено переводов: ' || v_payments else '' end
+    || E'\n\n' || 'Посмотреть расходы: https://denismakukh.github.io/trip-budget/#/t/' || t.view_token;
+
+  insert into telegram_log(trip_id, idem_key, status, text, transfers, is_demo, test_error)
+  values (r.trip_id, v_key, 'pending', v_text, v_canon, r.is_demo, coalesce(p_test_error, false))
+  returning * into l;
+  perform _tg_fire(l.id, coalesce(p_test_error, false));
+  insert into events(trip_id, session_id, event_type, props, is_demo)
+  values (r.trip_id, left(p_session, 64), 'telegram_requested',
+          jsonb_build_object('log_id', l.id, 'attempt', 1, 'transfers', jsonb_array_length(v_canon),
+                             'test_error', coalesce(p_test_error, false)), r.is_demo);
+  return json_build_object('duplicate', false, 'retry', false, 'log', _tg_resolve(l.id));
+end $$;
+
+-- Статус последней отправки поездки (сайт опрашивает, пока статус «pending»).
+create or replace function public.telegram_status(p_token uuid, p_log_id bigint default null)
+returns json language plpgsql security definer set search_path = public as $$
+declare r record; v_id bigint;
+begin
+  select * into r from _trip_role(p_token);
+  if r.trip_id is null then raise exception 'TRIP_NOT_FOUND'; end if;
+  select id into v_id from telegram_log
+  where trip_id = r.trip_id and (p_log_id is null or id = p_log_id)
+  order by id desc limit 1;
+  if v_id is null then return null; end if;
+  return _tg_resolve(v_id);
+end $$;
+
+-- Для панели метрик: журнал отправок (текст сообщения — только у учебных поездок).
+create or replace function public.get_telegram_log(p_demo boolean default false, p_limit int default 30)
+returns json language plpgsql security definer set search_path = public as $$
+declare v_id bigint;
+begin
+  for v_id in select id from telegram_log where status = 'pending' loop
+    perform _tg_resolve(v_id);
+  end loop;
+  return (select coalesce(json_agg(x order by x.id desc), '[]'::json) from (
+    select id, left(trip_id::text, 8) as trip, status, attempts, tg_message_id as message_id, error,
+           test_error, is_demo, created_at, sent_at, case when is_demo then text end as text
+    from telegram_log
+    where p_demo is null or is_demo = p_demo
+    order by id desc
+    limit least(greatest(coalesce(p_limit, 30), 1), 100)) x);
+end $$;
+
+-- Для панели метрик: сводка по интеграции и сверка журнала с событиями.
+create or replace function public.get_telegram_stats(p_demo boolean default false)
+returns json language sql stable security definer set search_path = public as $$
+  with lg as (select * from telegram_log where p_demo is null or is_demo = p_demo),
+       ev as (select * from events where p_demo is null or is_demo = p_demo)
+  select json_build_object(
+    'log_rows',          (select count(*) from lg),
+    'log_sent',          (select count(*) from lg where status = 'sent'),
+    'log_failed',        (select count(*) from lg where status = 'failed'),
+    'log_pending',       (select count(*) from lg where status = 'pending'),
+    'log_retried',       (select count(*) from lg where attempts > 1),
+    'ev_requested',      (select count(*) from ev where event_type = 'telegram_requested'),
+    'ev_sent',           (select count(*) from ev where event_type = 'telegram_sent'),
+    'ev_failed',         (select count(*) from ev where event_type = 'telegram_failed'),
+    'ev_duplicates',     (select count(*) from ev where event_type = 'duplicate_blocked' and props->>'form' = 'telegram'),
+    'attempts_total',    (select coalesce(sum(attempts), 0) from lg),
+    'trips_with_settlement', (select count(distinct trip_id) from ev where event_type = 'settlement_viewed'),
+    'trips_sent',        (select count(distinct trip_id) from lg where status = 'sent')
+  );
+$$;
+
 -- ---------- Кто может вызывать функции ---------------------------------
 grant execute on function public.create_trip(text, text[], jsonb, boolean, text)                         to anon, authenticated;
 grant execute on function public.get_trip(uuid)                                                          to anon, authenticated;
@@ -524,5 +791,31 @@ grant execute on function public.update_plan(uuid, jsonb, text)                 
 grant execute on function public.log_event(text, uuid, jsonb, text)                                      to anon, authenticated;
 grant execute on function public.get_metrics(boolean)                                                    to anon, authenticated;
 grant execute on function public.get_events(boolean, int)                                                to anon, authenticated;
+grant execute on function public.telegram_send(uuid, jsonb, boolean, text)                               to anon, authenticated;
+grant execute on function public.telegram_status(uuid, bigint)                                           to anon, authenticated;
+grant execute on function public.get_telegram_log(boolean, int)                                          to anon, authenticated;
+grant execute on function public.get_telegram_stats(boolean)                                             to anon, authenticated;
+
+-- ---------- Настройки Telegram ----------------------------------------
+-- Вставьте токен бота и id чата вместо пустых строк в своей копии файла
+-- (не коммитьте их в репозиторий). Пустые значения пропускаются: тогда
+-- настройки можно добавить позже в Supabase → Integrations → Vault.
+do $$
+declare
+  v_token text := '';   -- токен от @BotFather, например 123456789:AA...
+  v_chat  text := '';   -- id чата, например -1001234567890
+  v_id uuid;
+begin
+  if v_token <> '' then
+    select id into v_id from vault.secrets where name = 'telegram_bot_token';
+    if v_id is null then perform vault.create_secret(v_token, 'telegram_bot_token');
+    else perform vault.update_secret(v_id, v_token); end if;
+  end if;
+  if v_chat <> '' then
+    select id into v_id from vault.secrets where name = 'telegram_chat_id';
+    if v_id is null then perform vault.create_secret(v_chat, 'telegram_chat_id');
+    else perform vault.update_secret(v_id, v_chat); end if;
+  end if;
+end $$;
 
 notify pgrst, 'reload schema';

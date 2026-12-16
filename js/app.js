@@ -6,7 +6,7 @@ import {
 } from './calc.js';
 
 const app = document.getElementById('app');
-const state = { token: null, data: null, showSettlement: false, reqId: null, payReqId: null };
+const state = { token: null, data: null, showSettlement: false, reqId: null, payReqId: null, tg: null };
 
 // ---------- утилиты интерфейса -------------------------------------------
 
@@ -243,7 +243,7 @@ async function createDemo() {
 async function openTrip(token, { silent = false } = {}) {
   const isNew = state.token !== token;
   state.token = token;
-  if (isNew) { state.showSettlement = false; state.reqId = null; state.payReqId = null; }
+  if (isNew) { state.showSettlement = false; state.reqId = null; state.payReqId = null; state.tg = null; }
   if (!silent) app.innerHTML = '<div class="loading"><div class="spinner"></div>Загружаем поездку…</div>';
   try {
     state.data = await rpc('get_trip', { p_token: token });
@@ -346,6 +346,7 @@ function renderTrip() {
         <button class="btn btn-primary btn-sm" id="settle-btn" type="button" ${expenses.length ? '' : 'disabled'}>
           ${state.showSettlement ? 'Пересчитать' : 'Рассчитать долги'}</button></div>
       <div id="settlement">${state.showSettlement ? settlementHtml(participants, expenses, payments, name, canEdit) : '<p class="muted">Итог считается в USD по всем валютам сразу. Уже сделанные переводы между участниками вычитаются из долгов.</p>'}</div>
+      ${canEdit ? `<div id="tg-box" class="tg-box" ${state.showSettlement ? '' : 'hidden'}></div>` : ''}
     </section>
 
     ${(canEdit && expenses.length) || payments.length ? paymentsHtml(participants, payments, name, canEdit) : ''}
@@ -609,12 +610,92 @@ function bindTrip() {
     state.showSettlement = true;
     document.getElementById('settlement').innerHTML = settlementHtml(participants, expenses, payments, name, state.data.role === 'edit');
     document.getElementById('settle-btn').textContent = 'Пересчитать';
+    const tgBox = document.getElementById('tg-box');
+    if (tgBox) { tgBox.hidden = false; renderTg(); if (!state.tg) loadTgStatus(); }
     const n = settle(computeBalances(participants, expenses, payments)).length;
     track('settlement_viewed', token, {
       transfers: n, expenses: expenses.length, payments: payments.length,
       currencies: new Set(expenses.map((x) => x.currency)).size,
     });
   });
+
+  // --- итог долгов в Telegram
+  const tgBox = document.getElementById('tg-box');
+  const currentTransfers = () => settle(computeBalances(participants, expenses, payments))
+    .map((t) => ({ from: t.from, to: t.to, cents: t.cents }));
+  const tgTime = (iso) => new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+  function renderTg() {
+    if (!tgBox) return;
+    const s = state.tg;
+    let status = '';
+    if (s?.status === 'pending') {
+      status = '<p class="tg-status" role="status"><span class="spinner spinner-sm"></span> Отправляем в Telegram…</p>';
+    } else if (s?.status === 'sent') {
+      status = `<p class="tg-status tg-ok" role="status">✓ Отправлено в Telegram ${tgTime(s.sent_at || s.created_at)} · сообщение №${s.message_id}${s.attempts > 1 ? ` · попыток: ${s.attempts}` : ''}${s.duplicate ? '<br><span class="muted">Этот итог уже был отправлен — второе сообщение не отправлено.</span>' : ''}</p>`;
+    } else if (s?.status === 'failed') {
+      status = `<p class="tg-status tg-bad" role="alert">✕ Не отправлено: ${h(s.error || 'неизвестная ошибка')} · попыток: ${s.attempts}${s.test_error ? ' <span class="muted">(учебная проверка ошибки)</span>' : ''}</p>`;
+    } else if (s?.status === 'error') {
+      status = `<p class="tg-status tg-bad" role="alert">✕ ${h(s.error)}</p>`;
+    }
+    const busy = s?.status === 'pending';
+    tgBox.innerHTML = `
+      <div class="row-between tg-row">
+        <span class="tg-title">Итог в Telegram-чат компании</span>
+        <span class="tg-actions">
+          ${state.data.trip.is_demo ? '<button type="button" class="link" data-tg="error" title="Отправить в несуществующий чат, чтобы проверить обработку ошибки">Проверить ошибку</button>' : ''}
+          <button type="button" class="btn ${s?.status === 'failed' ? 'btn-primary' : 'btn-ghost'} btn-sm" data-tg="send" ${busy ? 'disabled' : ''}>
+            ${s?.status === 'failed' ? 'Повторить' : 'Отправить итог в Telegram'}</button>
+        </span>
+      </div>
+      ${status}`;
+  }
+
+  async function pollTg(logId) {
+    for (let i = 0; i < 25 && state.tg?.status === 'pending' && state.token === token; i++) {
+      await new Promise((r) => setTimeout(r, 1200));
+      try {
+        const st = await rpc('telegram_status', { p_token: token, p_log_id: logId });
+        if (st) state.tg = { ...st, duplicate: state.tg?.duplicate };
+      } catch { /* сеть моргнула — попробуем ещё раз */ }
+      renderTg();
+    }
+  }
+
+  async function loadTgStatus() {
+    try {
+      const st = await rpc('telegram_status', { p_token: token });
+      if (st) { state.tg = st; renderTg(); if (st.status === 'pending') pollTg(st.id); }
+    } catch { /* интеграция ещё не настроена — кнопка всё равно покажет понятную ошибку */ }
+  }
+
+  async function sendTg(testError) {
+    const btn = tgBox.querySelector('[data-tg="send"]');
+    await withBusy(btn, 'Отправляем…', async () => {
+      try {
+        const res = await rpc('telegram_send', {
+          p_token: token, p_transfers: currentTransfers(), p_test_error: testError, p_session: sessionId(),
+        }, { mutation: true });
+        state.tg = { ...res.log, duplicate: res.duplicate };
+        if (res.duplicate) toast('Этот итог уже отправлен в Telegram — второе сообщение не отправлено');
+        else toast(res.retry ? 'Повторяем отправку в Telegram' : 'Отправляем итог в Telegram');
+      } catch (err) {
+        state.tg = { status: 'error', error: err.message };
+        if (err.code === 'FORBIDDEN') track('view_only_blocked', token, { action: 'telegram_send' });
+      }
+    });
+    renderTg();
+    if (state.tg?.status === 'pending') pollTg(state.tg.id);
+  }
+
+  if (tgBox) {
+    tgBox.addEventListener('click', (ev) => {
+      const act = ev.target.closest('[data-tg]')?.dataset.tg;
+      if (act === 'send') sendTg(false);
+      if (act === 'error') sendTg(true);
+    });
+    if (state.showSettlement) { renderTg(); if (!state.tg) loadTgStatus(); }
+  }
 
   // --- форма перевода с калькулятором валют
   const payForm = document.getElementById('pay-form');
