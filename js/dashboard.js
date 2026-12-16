@@ -71,6 +71,37 @@ const METRICS = [
     unit: 'переводов',
   },
   {
+    name: 'Итоги доставлены в Telegram',
+    tg: true,
+    value: (m) => pct(m.tg.log_sent, m.tg.log_rows),
+    what: 'Надёжность интеграции: сколько итогов долгов в итоге дошло до чата, с учётом повторов после ошибки.',
+    how: 'Записи журнала со статусом sent / все записи журнала отправок.',
+    src: 'Таблица telegram_log (статус по ответу Telegram Bot API) и events: telegram_sent.',
+    detail: (m) => `Доставлено: ${m.tg.log_sent} · с ошибкой: ${m.tg.log_failed} · ждут ответа: ${m.tg.log_pending} · доставлено после повтора: ${m.tg.log_retried}`,
+    recon: (m) => [m.tg.ev_sent, m.tg.log_sent],
+    unit: 'доставленных',
+  },
+  {
+    name: 'Попытки отправки в Telegram',
+    tg: true,
+    value: (m) => m.tg.attempts_total,
+    what: 'Сколько раз сервис обращался к Telegram и сколько из этих обращений закончились ошибкой.',
+    how: 'Сумма attempts по журналу; ошибки = попытки − доставленные − ожидающие.',
+    src: 'telegram_log.attempts и events: telegram_requested, telegram_failed.',
+    detail: (m) => `Ошибок: ${m.tg.ev_failed} · заблокировано повторов того же итога: ${m.tg.ev_duplicates}`,
+    recon: (m) => [m.tg.ev_requested, m.tg.attempts_total],
+    unit: 'попыток',
+  },
+  {
+    name: 'Отправляют итог в Telegram',
+    tg: true,
+    value: (m) => pct(m.tg.trips_sent, m.tg.trips_with_settlement),
+    what: 'Пользуются ли группы интеграцией: после расчёта долгов отправляют итог в общий чат.',
+    how: 'Поездки, где итог доставлен в Telegram / поездки, где смотрели расчёт долгов.',
+    src: 'telegram_log (status = sent) и events: settlement_viewed.',
+    detail: (m) => `${m.tg.trips_sent} из ${plural(m.tg.trips_with_settlement, 'поездки', 'поездок', 'поездок')} с расчётом`,
+  },
+  {
     name: 'Ошибки сохранения',
     value: (m) => pct(m.save_failed, m.expenses_added_events + m.save_failed),
     what: 'Надёжность: как часто пользователь не смог сохранить расход.',
@@ -92,19 +123,25 @@ async function load() {
   const status = document.getElementById('status');
   status.textContent = 'Загружаем…';
   try {
-    const [m, events] = await Promise.all([
+    const [m, events, tg, tgLog] = await Promise.all([
       rpc('get_metrics', { p_demo: demo }),
       rpc('get_events', { p_demo: demo, p_limit: 50 }),
+      // интеграция с Telegram: если функции ещё не созданы в базе, панель работает без этих блоков
+      rpc('get_telegram_stats', { p_demo: demo }).catch(() => null),
+      rpc('get_telegram_log', { p_demo: demo, p_limit: 30 }).catch(() => null),
     ]);
-    render(m, events);
+    m.tg = tg;
+    render(m, events, tgLog);
     status.textContent = `Обновлено ${new Date(m.generated_at).toLocaleString('ru-RU')}`;
   } catch (err) {
     status.textContent = err.message;
   }
 }
 
-function render(m, events) {
-  document.getElementById('metrics').innerHTML = METRICS.map((d) => {
+const TG_STATUS = { sent: '✓ доставлено', failed: '✕ ошибка', pending: '… ждём ответа' };
+
+function render(m, events, tgLog) {
+  document.getElementById('metrics').innerHTML = METRICS.filter((d) => !d.tg || m.tg).map((d) => {
     let recon = '';
     if (d.recon) {
       const [a, b] = d.recon(m);
@@ -130,6 +167,21 @@ function render(m, events) {
         <td>${h(e.event_type)}${e.is_demo ? ' <span class="badge badge-demo">уч.</span>' : ''}</td>
         <td><code>${h(e.trip || '—')}</code></td><td><code>${h(JSON.stringify(e.props))}</code></td></tr>`).join('')
     : '<tr><td colspan="5" class="muted">Событий пока нет.</td></tr>';
+
+  const tgCard = document.getElementById('tg-log-card');
+  tgCard.hidden = !tgLog;
+  if (tgLog) {
+    document.getElementById('tg-log').innerHTML = tgLog.length
+      ? tgLog.map((r) => `<tr class="tg-${r.status}">
+          <td>${r.id}</td><td>${new Date(r.created_at).toLocaleString('ru-RU')}</td>
+          <td><code>${h(r.trip)}</code>${r.is_demo ? ' <span class="badge badge-demo">уч.</span>' : ''}</td>
+          <td>${TG_STATUS[r.status] || h(r.status)}</td><td>${r.attempts}</td>
+          <td>${r.message_id ?? '—'}</td>
+          <td>${r.error ? h(r.error) + (r.test_error ? ' <span class="muted">(учебная проверка)</span>' : '') : '—'}</td>
+          <td>${r.text ? `<details><summary>текст</summary><pre>${h(r.text)}</pre></details>` : '<span class="muted">скрыт</span>'}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="8" class="muted">Отправок пока не было.</td></tr>';
+  }
 }
 
 document.querySelectorAll('[data-demo]').forEach((b) => b.addEventListener('click', () => {

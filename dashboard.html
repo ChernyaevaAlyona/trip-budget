@@ -7,6 +7,13 @@
   <title>Метрики — Бюджет поездки</title>
   <link rel="stylesheet" href="css/style.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
+  <style>
+    /* Журнал отправок в Telegram */
+    #tg-log-card[hidden] { display: none; }
+    #tg-log pre { white-space: pre-wrap; margin: 6px 0 0; font-size: 13px; max-width: 360px; }
+    #tg-log .tg-sent td:nth-child(4) { color: var(--green); }
+    #tg-log .tg-failed td:nth-child(4) { color: var(--red); }
+  </style>
 </head>
 <body>
   <header class="topbar">
@@ -19,7 +26,7 @@
     <header class="page-head">
       <p class="eyebrow">Аналитика MVP</p>
       <h1>Панель метрик</h1>
-      <p>Данные из Supabase: таблицы <code>events</code>, <code>trips</code>, <code>expenses</code> и <code>budget_plan</code>, функция <code>get_metrics</code>. Каждая метрика считается и по журналу событий, и по исходным таблицам, а панель показывает, совпадают ли результаты.</p>
+      <p>Данные из Supabase: таблицы <code>events</code>, <code>trips</code>, <code>expenses</code> и <code>budget_plan</code>, функция <code>get_metrics</code>; интеграция с Telegram — таблица <code>telegram_log</code>. Каждая метрика считается и по журналу событий, и по исходным таблицам, а панель показывает, совпадают ли результаты.</p>
     </header>
     <div class="toolbar">
       <div class="seg" role="group" aria-label="Какие записи показывать">
@@ -35,6 +42,15 @@
     <section class="card">
       <h2>Расходы по валютам</h2>
       <div id="currencies" class="cur-bars"></div>
+    </section>
+
+    <section class="card" id="tg-log-card" hidden>
+      <h2>Журнал отправок в Telegram <span class="muted">· последние 30</span></h2>
+      <p class="card-sub">Каждая строка — один итог долгов. Повтор того же итога не создаёт новую строку, а повтор после ошибки увеличивает «Попыток». № сообщения — номер, который вернул Telegram. Текст показан только у учебных поездок.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>Когда</th><th>Поездка</th><th>Статус</th><th>Попыток</th><th>№ сообщения</th><th>Ошибка</th><th>Сообщение</th></tr></thead>
+        <tbody id="tg-log"></tbody>
+      </table></div>
     </section>
 
     <section class="card">
